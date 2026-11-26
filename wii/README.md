@@ -270,21 +270,26 @@ USB drive). The disc and mod images can be on either.
 
 You need:
 
-- devkitPro's `wii-dev` packages with **libogc 3.1.0** exactly (devkitPro's 2026-05-03 release,
-  the one the port is built and tested with): devkitPPC (GCC 12 or newer), libogc, libfat, and
-  `ppc-zlib`;
+- devkitPro as [wii/toolchain/wii.lock.json](toolchain/wii.lock.json) pins it: devkitPPC r50
+  (GCC 16.1.0), **libogc 3.1.0**, libfat, `ppc-zlib`, elf2dol and devkitPro's CMake files, from
+  devkitPro's 2026-05-03 release, the one the port is built and tested with.
+  `python3 wii/tools/setup_toolchain.py` installs it, checked file by file, with no pacman or
+  Docker ([docs/toolchain.md](docs/toolchain.md));
 - CMake 3.25 or newer, Ninja, Python 3.9 or newer;
 - the decompilation's own matching build, which needs your `main.dol`: see
   [the main README](../.github/README.md). `ninja` makes `build/GALE01/main.dol` and `main.elf`.
 
 ```sh
+sudo install -d -o "$USER" /opt/devkitpro-libogc-3.1.0   # once: the preset's devkitPro
+python3 wii/tools/setup_toolchain.py                      # devkitPro, as the lock pins it
 python configure.py && ninja      # the matching build
 cmake --preset wii
 cmake --build --preset wii        # build/wii/melee.dol (and melee.elf, melee.map)
 ```
 
-The preset expects that devkitPro in `/opt/devkitpro-libogc-3.1.0`, and configuring stops when
-libogc is another version. Elsewhere:
+The preset expects that devkitPro in `/opt/devkitpro-libogc-3.1.0`. Configuring stops when
+libogc is another version, and warns when GCC is; `python3 wii/tools/setup_toolchain.py --check`
+compares an install with the lock. Elsewhere:
 `cmake -S . -B build/wii -G Ninja -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Wii.cmake`.
 
 | Option | Default | |
@@ -314,6 +319,7 @@ The version is `MELEE_WII_VERSION` in `wii/src/launcher.h`.
 | `wii/include` | Headers for building the game's and the SDK's sources with GCC |
 | `wii/tools` | The build's tools, the release's, and the PC side of the tests |
 | `wii/release` | The release zip's own files |
+| `wii/toolchain` | The devkitPro the build is pinned to ([docs/toolchain.md](docs/toolchain.md)) |
 | `libs/wiilib` | Files, the log, the system buttons, the GameCube disc reader |
 
 - [docs/internals.md](docs/internals.md): how the port works, the memory layout, what a Wii does

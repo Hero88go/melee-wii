@@ -1,0 +1,378 @@
+{
+  "comment": "The Wii build's devkitPro, pinned (wii/docs/toolchain.md). wii/tools/setup_toolchain.py installs it and --check compares an install with it. The devkitpro part and wii/toolchain/devkitpro-wii.*.files are written by setup_toolchain.py --relock; the rest is kept by hand.",
+  "schema": 1,
+  "measured": "melee.dol of v1.1.1 (sha256 3019d78e9deca22e82db778337ad7501c9da8a3a0983a1d64df35075cbe7ba9a) builds to the byte with this devkitPro (GCC 16.1.0, libogc 3.1.0), checked 2026-11-25",
+  "devkitpro": {
+    "image": {
+      "repository": "devkitpro/devkitppc",
+      "tag": "20260503",
+      "index_digest": "sha256:44cb1a920e1ec3ec7c06767493c3b85f8d643d6137cc4661f0201895ac6e4967"
+    },
+    "release": "devkitPPC r50-1, GCC 16.1.0, libogc 3.1.0",
+    "versions": {
+      "devkitPPC": "r50-1",
+      "gcc": "16.1.0",
+      "libogc": "3.1.0"
+    },
+    "platforms": {
+      "x86_64": {
+        "manifest_digest": "sha256:4c919aa26151dd43d88ca28c922d1fe2409579a8ba60ef56517baf1abdfb1a48",
+        "config_digest": "sha256:0025a9f42f8b7259beeccf2a33fe2e06f7b79c5895f68e118656fb4531418a52",
+        "layers": [
+          {
+            "digest": "sha256:59e22667830bf04fb35e15ed9c70023e9d121719bb87f0db7f3159ee7c7e0b8d",
+            "size": 28230270,
+            "needed": false
+          },
+          {
+            "digest": "sha256:74701f26999d7854982cfa51dafd83beeaf644031b943c4cbd0a245139a742a4",
+            "size": 265076006,
+            "needed": false
+          },
+          {
+            "digest": "sha256:ea5d3216df1fb580c54c016ee13ff58eb965c0a0b0ef08afd8dfd5a1c03e95a8",
+            "size": 28381973,
+            "needed": false
+          },
+          {
+            "digest": "sha256:3727f0a7f966b9fae8b3cdbe70e976d2bd28a4c1409c525278ebd104577bc15a",
+            "size": 336235051,
+            "needed": true
+          }
+        ],
+        "files": "wii/toolchain/devkitpro-wii.x86_64.files",
+        "files_sha256": "993c349db8930e684cccf8bba1e7b265d0145008d7c79b0c032e6b99d86f961c",
+        "file_count": 2307
+      },
+      "aarch64": {
+        "manifest_digest": "sha256:01fb170c2c3f32d54606a4c37b720f4f731f85a829340c5768a992d29e201512",
+        "config_digest": "sha256:ee6f6cbdd177c7f2cb342d90b6a62e70095c20fd70ae8cd8d321e4ddf605c46f",
+        "layers": [
+          {
+            "digest": "sha256:b3407f3b5b5beb45007b2980ccef71785b08dae5a2dcbdd91272f35c4c5e784f",
+            "size": 28082000,
+            "needed": false
+          },
+          {
+            "digest": "sha256:821153548aef3505d23a28277f856f08c08e6232f925189f470252bb7a2a6bc9",
+            "size": 254975698,
+            "needed": false
+          },
+          {
+            "digest": "sha256:0135d32bed34d8c041fb726b74b7a28445bf88713a4172a3080081a2e555e0d8",
+            "size": 25724387,
+            "needed": false
+          },
+          {
+            "digest": "sha256:d94d3abfbbafc83e44996ba689de6a9dc29ae98fa8d66a5c5c827942d13fb49b",
+            "size": 327841865,
+            "needed": true
+          }
+        ],
+        "files": "wii/toolchain/devkitpro-wii.aarch64.files",
+        "files_sha256": "d291c7ae5b208e78336e68ee50d8702afe8a372095b20c078cd3c91ca6d9ad9f",
+        "file_count": 2307
+      }
+    },
+    "packages": [
+      {
+        "name": "devkitppc-gcc",
+        "required": true,
+        "needed_for": "the compiler of every object of melee.dol",
+        "versions": {
+          "x86_64": "16.1.0-1",
+          "aarch64": "16.1.0-1"
+        },
+        "archives": {
+          "x86_64": {
+            "filename": "devkitppc-gcc-16.1.0-1-x86_64.pkg.tar.zst",
+            "sha256": "656f0cabcd99a1c0d1510d0fccf5556abac26c3c813113175476d315c5b3da7a",
+            "size": 79243416,
+            "url": "https://pkg.devkitpro.org/packages/linux/x86_64/devkitppc-gcc-16.1.0-1-x86_64.pkg.tar.zst"
+          },
+          "aarch64": {
+            "filename": "devkitppc-gcc-16.1.0-1-aarch64.pkg.tar.zst",
+            "sha256": "92f093ee8581252398aaf152ed88ee00d277cb6d7c4e482bd71c9677a21bbb46",
+            "size": 76998391,
+            "url": "https://pkg.devkitpro.org/packages/linux/aarch64/devkitppc-gcc-16.1.0-1-aarch64.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "devkitppc-binutils",
+        "required": true,
+        "needed_for": "as, ld, ar, objcopy, nm, readelf: the link, wii/tools/hsd_link.py and data_layout.py",
+        "versions": {
+          "x86_64": "2.46.0-1",
+          "aarch64": "2.46.0-1"
+        },
+        "archives": {
+          "x86_64": {
+            "filename": "devkitppc-binutils-2.46.0-1-x86_64.pkg.tar.zst",
+            "sha256": "ec39352d27f668d235de9fa69caeee2d753994b695245075a37c4bfc700547d6",
+            "size": 6371485,
+            "url": "https://pkg.devkitpro.org/packages/linux/x86_64/devkitppc-binutils-2.46.0-1-x86_64.pkg.tar.zst"
+          },
+          "aarch64": {
+            "filename": "devkitppc-binutils-2.46.0-1-aarch64.pkg.tar.zst",
+            "sha256": "31ed8484de79d9e6215b696a93e2a6157ccdbff06a5925b8bff6ba3accb9d8c0",
+            "size": 6285917,
+            "url": "https://pkg.devkitpro.org/packages/linux/aarch64/devkitppc-binutils-2.46.0-1-aarch64.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "devkitppc-newlib",
+        "required": true,
+        "needed_for": "the C library (libc, libm)",
+        "versions": {
+          "x86_64": "4.6.0.20260123-4",
+          "aarch64": "4.6.0.20260123-4"
+        },
+        "archives": {
+          "any": {
+            "filename": "devkitppc-newlib-4.6.0.20260123-4-any.pkg.tar.zst",
+            "sha256": "2c5277c6b07a5558c9fd8e631d958c6d7784860aa55f5c320cb51371bc07e21b",
+            "size": 583754,
+            "url": "https://pkg.devkitpro.org/packages/devkitppc-newlib-4.6.0.20260123-4-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "devkitppc-crtls",
+        "required": true,
+        "needed_for": "crt0, and rvl.ld / libogc_common.ld, which wii/tools/data_layout.py rewrites",
+        "versions": {
+          "x86_64": "2.0.0-1",
+          "aarch64": "2.0.0-1"
+        },
+        "archives": {
+          "any": {
+            "filename": "devkitppc-crtls-2.0.0-1-any.pkg.tar.zst",
+            "sha256": "876f6e04fc4daee57b41d19ae4f7bd16c511275ff10f0aa9a5d81d8622095d24",
+            "size": 9521,
+            "url": "https://pkg.devkitpro.org/packages/devkitppc-crtls-2.0.0-1-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "libogc",
+        "required": true,
+        "needed_for": "libogc and its headers: the port runs over it (cmake/Wii.cmake stops on another version)",
+        "versions": {
+          "x86_64": "3.1.0-1",
+          "aarch64": "3.1.0-1"
+        },
+        "archives": {
+          "any": {
+            "filename": "libogc-3.1.0-1-any.pkg.tar.zst",
+            "sha256": "7c2dba9f4ef8cc496e424cd6208e0eddc893c08fff080016321d777d84c5c083",
+            "size": 3923290,
+            "url": "https://pkg.devkitpro.org/packages/libogc-3.1.0-1-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "libfat-ogc",
+        "required": true,
+        "needed_for": "-lfat: the SD card and USB drive (libs/wiilib's platform)",
+        "versions": {
+          "x86_64": "2.1.0-4",
+          "aarch64": "2.1.0-4"
+        },
+        "archives": {
+          "any": {
+            "filename": "libfat-ogc-2.1.0-4-any.pkg.tar.zst",
+            "sha256": "9fb965672aaa3a82586715aab15ee4a16d3fc8850cbd2bd8cc4868e1c091d1b9",
+            "size": 177443,
+            "url": "https://pkg.devkitpro.org/packages/libfat-ogc-2.1.0-4-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "ppc-zlib",
+        "required": true,
+        "needed_for": "libz.a, linked into melee.dol",
+        "versions": {
+          "x86_64": "1.3.1-1",
+          "aarch64": "1.3.1-1"
+        },
+        "archives": {
+          "any": {
+            "filename": "ppc-zlib-1.3.1-1-any.pkg.tar.zst",
+            "sha256": "e71d5bb0a61ab99c4b270e0c65bc80ed7d0c4bf1eb45b9c97022824689290e91",
+            "size": 95740,
+            "url": "https://pkg.devkitpro.org/packages/ppc-zlib-1.3.1-1-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "gamecube-tools",
+        "required": true,
+        "needed_for": "elf2dol, which ogc_create_dol runs to make melee.dol",
+        "versions": {
+          "x86_64": "1.0.7-1",
+          "aarch64": "1.0.7-1"
+        },
+        "archives": {
+          "x86_64": {
+            "filename": "gamecube-tools-1.0.7-1-x86_64.pkg.tar.zst",
+            "sha256": "e7dea3d441f3951be336a5b52849bdabf191d7157b765b5b3a603ecf6ba233b4",
+            "size": 2795718,
+            "url": "https://pkg.devkitpro.org/packages/linux/x86_64/gamecube-tools-1.0.7-1-x86_64.pkg.tar.zst"
+          },
+          "aarch64": {
+            "filename": "gamecube-tools-1.0.7-1-aarch64.pkg.tar.zst",
+            "sha256": "1717b00e385d3de9a8fe0065c6711452ad702e480b6c6b7e9702bf6ee25dd47e",
+            "size": 2839215,
+            "url": "https://pkg.devkitpro.org/packages/linux/aarch64/gamecube-tools-1.0.7-1-aarch64.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "dkp-cmake-common-utils",
+        "required": true,
+        "needed_for": "devkitPro's CMake helpers, which the toolchain file includes",
+        "versions": {
+          "x86_64": "1.5.3-1",
+          "aarch64": "1.5.3-1"
+        },
+        "archives": {
+          "any": {
+            "filename": "dkp-cmake-common-utils-1.5.3-1-any.pkg.tar.zst",
+            "sha256": "9ddb64ff16962e6532d2a2bce1d7ae8eef4f6f5b859f145c2e58b87b7b164701",
+            "size": 8438,
+            "url": "https://pkg.devkitpro.org/packages/dkp-cmake-common-utils-1.5.3-1-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "devkitppc-cmake",
+        "required": true,
+        "needed_for": "cmake/devkitPPC.cmake, which the toolchain file includes",
+        "versions": {
+          "x86_64": "1.1.4-1",
+          "aarch64": "1.1.4-1"
+        },
+        "archives": {
+          "any": {
+            "filename": "devkitppc-cmake-1.1.4-1-any.pkg.tar.zst",
+            "sha256": "81a82e03a9bf7415c883bea006bfb460dd9d72b5b881c8ce65c59f6ebdbec0be",
+            "size": 5287,
+            "url": "https://pkg.devkitpro.org/packages/devkitppc-cmake-1.1.4-1-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "ogc-cmake",
+        "required": true,
+        "needed_for": "cmake/ogc-common.cmake and ogc_create_dol",
+        "versions": {
+          "x86_64": "1.3.0-1",
+          "aarch64": "1.3.0-1"
+        },
+        "archives": {
+          "any": {
+            "filename": "ogc-cmake-1.3.0-1-any.pkg.tar.zst",
+            "sha256": "23cae65b678e131c0a8f2e86e92c915ce8d5d401341deb2af161b5ac3bb5f785",
+            "size": 4279,
+            "url": "https://pkg.devkitpro.org/packages/ogc-cmake-1.3.0-1-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "wii-cmake",
+        "required": true,
+        "needed_for": "cmake/Wii.cmake, the toolchain file of the \"wii\" preset",
+        "versions": {
+          "x86_64": "1.0.1-1",
+          "aarch64": "1.0.1-1"
+        },
+        "archives": {
+          "any": {
+            "filename": "wii-cmake-1.0.1-1-any.pkg.tar.zst",
+            "sha256": "fb61c7ea981bc701806eec2ff5a693ba4b14087bc891be9fc51bca4d6bcec73c",
+            "size": 5572,
+            "url": "https://pkg.devkitpro.org/packages/wii-cmake-1.0.1-1-any.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "wii-pkg-config",
+        "required": true,
+        "needed_for": "powerpc-eabi-pkg-config: ogc-common.cmake stops without it",
+        "versions": {
+          "x86_64": "0.28-5",
+          "aarch64": "0.28-5"
+        },
+        "archives": {
+          "x86_64": {
+            "filename": "wii-pkg-config-0.28-5-any.pkg.tar.xz",
+            "sha256": "397e83a5c08d393beb68eab383aad4519ebb73444efffd40f265825d3c22d83f",
+            "size": 2592,
+            "url": "https://pkg.devkitpro.org/packages/wii-pkg-config-0.28-5-any.pkg.tar.xz"
+          },
+          "aarch64": {
+            "filename": "wii-pkg-config-0.28-5-any.pkg.tar.xz",
+            "sha256": "397e83a5c08d393beb68eab383aad4519ebb73444efffd40f265825d3c22d83f",
+            "size": 2592,
+            "url": "https://pkg.devkitpro.org/packages/wii-pkg-config-0.28-5-any.pkg.tar.xz"
+          }
+        }
+      },
+      {
+        "name": "wiiload",
+        "required": false,
+        "needed_for": "sends a DOL to the Homebrew Channel over the network: not used by the build",
+        "versions": {
+          "x86_64": "0.5.3-1",
+          "aarch64": "0.5.3-1"
+        },
+        "archives": {
+          "x86_64": {
+            "filename": "wiiload-0.5.3-1-x86_64.pkg.tar.zst",
+            "sha256": "09145999e0b49837ffe19e075f9feb3f4490c1a8662f20739a799864e74cb91e",
+            "size": 51026,
+            "url": "https://pkg.devkitpro.org/packages/linux/x86_64/wiiload-0.5.3-1-x86_64.pkg.tar.zst"
+          },
+          "aarch64": {
+            "filename": "wiiload-0.5.3-1-aarch64.pkg.tar.zst",
+            "sha256": "d8bbadd90a29300566f8aff7fd697b0d66203bcef1a9b58336e15143f7195475",
+            "size": 55922,
+            "url": "https://pkg.devkitpro.org/packages/linux/aarch64/wiiload-0.5.3-1-aarch64.pkg.tar.zst"
+          }
+        }
+      },
+      {
+        "name": "devkitPPC-gdb",
+        "required": false,
+        "needed_for": "gdb against Dolphin's stub: not used by the build",
+        "versions": {
+          "x86_64": "14.1-2",
+          "aarch64": "14.1-1"
+        },
+        "archives": {
+          "x86_64": {
+            "filename": "devkitPPC-gdb-14.1-2-x86_64.pkg.tar.zst",
+            "sha256": "b7434309e0492495879cca96d5ce3469a3a0f4ebda7b7d4b740e2109bb78a648",
+            "size": 4316305,
+            "url": "https://pkg.devkitpro.org/packages/linux/x86_64/devkitPPC-gdb-14.1-2-x86_64.pkg.tar.zst"
+          },
+          "aarch64": {
+            "filename": "devkitPPC-gdb-14.1-1-aarch64.pkg.tar.zst",
+            "sha256": "d55971fb060bab34a9b120082a61372c0c9479e8de22ff89649e6220a6713c3c",
+            "size": 3986718,
+            "url": "https://pkg.devkitpro.org/packages/linux/aarch64/devkitPPC-gdb-14.1-1-aarch64.pkg.tar.zst"
+          }
+        }
+      }
+    ]
+  },
+  "not_pinned": [
+    "devkitPro's package server (pkg.devkitpro.org) refuses scripted downloads (HTTP 403); the archives' sha256 come from the image's own pacman database, but setup_toolchain.py takes the files from the image, or from archives you fetch yourself (--packages)",
+    "CMake, Ninja and Python (setup_toolchain.py --check reports them), and the host C compiler of wii/tests/host",
+    "The decompilation's matching build: configure.py downloads its own compilers",
+    "wii-pkg-config's powerpc-eabi-pkg-config names /opt/devkitpro in itself; the build never runs it (devkitPro's ogc-common.cmake only looks for it)",
+    "v1.1.1 was built with a devkitPro whose libz.a, elf2dol and powerpc-eabi-pkg-config were not the image's (a local zlib 1.3.1 and gamecube-tools build); melee.dol is the same to the byte with the locked ones"
+  ]
+}

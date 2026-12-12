@@ -14,5 +14,8 @@ against the real services. `make` builds them in `build/`.
 | `pads_test` | 9-byte pads and the player drop helpers (`so_pads.c`) |
 | `update_probe` | the launcher's update check and install, against the real releases, into a scratch folder |
 
+`SO_CLOCK=<UNIX seconds>` makes them run as a Wii whose clock says that
+(`SO_CLOCK=0`: never set), for the certificate date checks in `so_tls.c`.
+
 None of them sends a real account. `update_probe` installs the latest
 release into `build/sd/` (it pretends to be version 0.9.0).

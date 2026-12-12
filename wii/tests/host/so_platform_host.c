@@ -31,7 +31,12 @@ u64 so_timebase(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (u64)ts.tv_sec * 1000000000u + (u64)ts.tv_nsec;
 }
-u32 so_unix_time(void) { return (u32)time(NULL); }
+/* SO_CLOCK=<UNIX seconds> plays a Wii whose clock says that (0: unset) */
+u32 so_unix_time(void)
+{
+	const char *clock = getenv("SO_CLOCK");
+	return clock ? (u32)strtoul(clock, NULL, 10) : (u32)time(NULL);
+}
 void so_platform_entropy_seed(u8 *out, u32 len)
 {
 	FILE *f = fopen("/dev/urandom", "rb");

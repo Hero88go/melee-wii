@@ -7,6 +7,12 @@
  * Their dates against the Wii's clock, or, when that is unset or older,
  * against this build's date: a Wii whose clock was never set still
  * connects, and a certificate that expired before the build is refused.
+ * When the dates fail (BearSSL's BR_ERR_X509_EXPIRED: expired, or not valid
+ * yet, such as a certificate issued after the build on a Wii whose clock is
+ * unset), the same server is asked the time over plain HTTP (its Date
+ * header, port 80) and the handshake is tried again with it; that time is
+ * kept for the rest of the session. It is never taken back past the build's
+ * date.
  *
  * Suites: ECDHE with ECDSA or RSA certificates, AES-GCM or ChaCha20-Poly1305
  * (what matchmaking.slippi.gg, GitHub and Let's Encrypt's hosts offer).
@@ -26,6 +32,8 @@ typedef struct {
 	int tls;	/* 0: plain TCP */
 	int failed;
 	int last_error;	/* BearSSL's error code, or the socket's (< 0) */
+	u32 checked_time;	/* UNIX seconds the certificate's dates were checked against */
+	const char *time_source;	/* where checked_time came from (logs) */
 	u8 ibuf[BR_SSL_BUFSIZE_INPUT];
 	u8 obuf[SO_TLS_OBUF + 85];
 } SoTls;

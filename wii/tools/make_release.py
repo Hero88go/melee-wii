@@ -3,7 +3,7 @@
 (or the USB drive the Homebrew Channel starts it from).
 
     cmake --build --preset wii                                   # build/wii/melee.dol
-    python3 wii/tools/make_release.py --iso Melee.iso            # build/release/melee-wii-v1.1.1.zip
+    python3 wii/tools/make_release.py --iso Melee.iso            # build/release/melee-wii-v1.2.0.zip
 
 The zip mirrors the drive (extract it onto its top):
 

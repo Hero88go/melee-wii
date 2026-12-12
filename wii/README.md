@@ -302,7 +302,7 @@ from Project Slippi's GitHub (pinned and checked by SHA-256 in `wii/tools/slippi
 disc image only gives the patched files' checksums; nothing of it goes in.
 
 ```sh
-python3 wii/tools/make_release.py --iso Melee.iso      # build/release/melee-wii-v1.1.1.zip
+python3 wii/tools/make_release.py --iso Melee.iso      # build/release/melee-wii-v1.2.0.zip
 ```
 
 The version is `MELEE_WII_VERSION` in `wii/src/launcher.h`.

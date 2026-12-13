@@ -219,7 +219,8 @@ list(REMOVE_ITEM _port_sources "${_melee_root}/wii/src/main.c"
                                 "${_melee_root}/wii/src/wifi.c"
                                 "${_melee_root}/wii/src/diag_dirty.c"
                                 "${_melee_root}/wii/src/diag_watch.c"
-                                "${_melee_root}/wii/src/fused.c")
+                                "${_melee_root}/wii/src/fused.c"
+                                "${_melee_root}/wii/src/hud.c")
 if(MELEE_ORIG_CODE)
     list(REMOVE_ITEM _port_sources "${_melee_root}/wii/src/mtx_ps.c")
 endif()
@@ -286,6 +287,7 @@ add_library(melee_port_ogc STATIC
     $<$<BOOL:${MELEE_ORIG_CODE}>:${_melee_root}/wii/src/launcher.c>
     $<$<BOOL:${MELEE_ORIG_CODE}>:${_melee_root}/wii/src/launcher_settings.c>
     $<$<BOOL:${MELEE_ORIG_CODE}>:${_melee_root}/wii/src/overlay.c>
+    $<$<BOOL:${MELEE_ORIG_CODE}>:${_melee_root}/wii/src/hud.c>
     $<$<BOOL:${MELEE_ORIG_CODE}>:${_melee_root}/wii/src/fptest.c>
     $<$<BOOL:${MELEE_ORIG_CODE}>:${_melee_root}/wii/src/fused.c>
     $<$<BOOL:${MELEE_ORIG_CODE}>:${_launcher_sources}>)
@@ -339,6 +341,9 @@ if(MELEE_ORIG_CODE)
                 --redirect mnMain_Scene_OnFrame:mn_8022F218:melee_wii_menu_frame
                 --redirect gm_Scene_DebugMenu_OnEnter:un_80304168:melee_wii_menu_open
                 --redirect un_80303AC4:un_803039A4:melee_wii_menu_stick
+                # Online Play's description box: the row's words and "Z: Slippi" (wii/src/online_switch.c)
+                --redirect fn_8022AFEC:mn_80229A7C:melee_wii_menu_describe
+                --redirect mn_8022B3A0:GObj_InitUserData:melee_wii_menu_panel
                 # 20XX's "Disable all music" (wii/src/mod_songs.c)
                 --redirect lbAudioAx_80023F28:fn_80023ED4:melee_wii_song_play
                 # 20XX's shield colours (wii/src/mod_fighters.c)
@@ -364,6 +369,10 @@ if(MELEE_ORIG_CODE)
                 # the frame's wait, which turns interrupts on again should they
                 # have been left off (wii/src/stall.c)
                 --redirect lb_80019894:OSDisableInterrupts:melee_wii_frame_wait_irq_off
+                # the name tags' step: where each port's tag is, for the DEV
+                # tag over it (wii/src/hud.c)
+                --redirect fn_802FCC44:Player_LoadPlayerCoords:melee_wii_tag_coords
+                --redirect fn_802FCC44:lbVector_WorldToScreen:melee_wii_tag_screen
                 --elf "${MELEE_DECOMP_ROOT}/build/GALE01/main.elf"
         DEPENDS "${_melee_root}/wii/tools/orig_image.py" "${_decomp_dol}"
                 "${MELEE_DECOMP_ROOT}/config/GALE01/symbols.txt"
@@ -426,3 +435,10 @@ add_dependencies(melee melee_layout)
 target_link_options(melee PRIVATE "-specs=${_melee_specs}")
 set_property(TARGET melee APPEND PROPERTY LINK_DEPENDS "${_melee_layout}")
 ogc_create_dol(melee)
+if(MELEE_ORIG_CODE)
+    set(_loader_image "${_melee_root}/wii/tools/loader_image.py")
+    set_property(TARGET melee APPEND PROPERTY LINK_DEPENDS "${_loader_image}")
+    add_custom_command(TARGET melee POST_BUILD
+        COMMAND Python3::Interpreter "${_loader_image}" "${CMAKE_BINARY_DIR}/melee.dol"
+        VERBATIM)
+endif()

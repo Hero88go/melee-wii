@@ -17,7 +17,7 @@ s32 so_tcp_connect(u32 addr, u16 port)
 	memset(&to, 0, sizeof(to));
 	to.sin_family = AF_INET;
 	to.sin_port = htons(port);
-	to.sin_addr.s_addr = addr;
+	to.sin_addr.s_addr = htonl(addr);	/* the Wii's u32 is the address as a number (a no-op on big-endian) */
 	if (connect(s, (struct sockaddr *)&to, sizeof(to)) < 0) {
 		close(s);
 		return -2;

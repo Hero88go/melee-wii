@@ -1,8 +1,10 @@
 Your Slippi account goes in this folder, as user.json.
 
-Easiest (Windows): double-click "Copy my Slippi account (Melee).bat" at the top
-of this drive (the Wii's SD card or USB drive). It copies the account Slippi
-Launcher on your PC is logged in to.
+No desktop launcher needed. Open https://slippi.gg/online/enable, sign in
+and download user.json directly into this folder. Keep it private.
+
+On Windows, "Copy my Slippi account (Melee Unlocked).bat" on the top of the drive
+can also copy your download or an existing Slippi Launcher login.
 
 By hand: copy user.json from Slippi Launcher's files into this folder.
   Windows: %APPDATA%\Slippi Launcher\netplay\User\Slippi\user.json

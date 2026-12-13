@@ -13,6 +13,9 @@ against the real services. `make` builds them in `build/`.
 | `https_probe [url [file]]` | an HTTPS GET with redirects (GitHub's API, a release download) |
 | `pads_test` | 9-byte pads and the player drop helpers (`so_pads.c`) |
 | `update_probe` | the launcher's update check and install, against the real releases, into a scratch folder |
+| `yg_msg_test` | YouGame's messages (`so_yg_msg.c`); also big-endian (`powerpc-linux-gnu-gcc`, `qemu-ppc`) |
+| `yg_mu_check` | Melee Unlocked's own code (a checkout's `port/runtime/hle`) on the Wii's candidate and probe, and the Wii on Melee Unlocked's |
+| `yg_e2e SITE PORT SHA` | one Wii client's whole YouGame search (`so_yg.c`, `so_ygws.c`) against `yg_fixture.py` (Melee Unlocked's fake site plus OAuth device code and build lookup; a test fixture, never the real site); run two |
 
 None of them sends a real account. `update_probe` installs the latest
 release into `build/sd/` (it pretends to be version 0.9.0).

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reads the Diagnostics setting's records of online games
-(sd:/apps/melee/logs/diag/game-*.bin, written by wii/src/slippi/so_gamelog.c).
+(sd:/apps/melee-unlocked/logs/diag/game-*.bin, written by wii/src/slippi/so_gamelog.c).
 
     gamelog.py FILE...            each game's text and a summary
     gamelog.py --csv FILE         its polls, a line each

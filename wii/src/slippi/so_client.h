@@ -35,7 +35,25 @@ typedef enum {
 
 /* Once, after the kernel's network is up. Returns 0 when online play is
  * available (user.json loaded). */
+/* Before so_client_init: the matchmaking provider (so_yg.h's
+ * SO_PROVIDER_*) and, for YouGame, this program's path (its build). */
+void so_client_set_provider(int provider, const char *build_path);
 int so_client_init(void);
+
+/* The matchmaking in use (SO_PROVIDER_*): the launcher's choice, then the
+ * Online Play screen's Z (so_wii_switch_provider). */
+int so_client_provider(void);
+/* True when Slippi's account (user.json) was loaded. */
+int so_client_have_account(void);
+/* Switches the matchmaking for the next search (so_provider.h's
+ * SoSwitchResult): refused during a match, and to Slippi without an
+ * account. A search in progress is cancelled. */
+int so_client_switch_provider(int provider);
+/* Unranked's slider (left / right on its row, as Melee Unlocked's): the
+ * service Unranked searches, whatever the page; reset by a page turn. Same
+ * results as so_client_switch_provider. */
+int so_client_unranked_provider(void);
+int so_client_set_unranked(int provider);
 
 /* True when Melee should run Slippi's online codeset (through Slippi's
  * bootloader, served by the EXI device) instead of the console codeset: an
@@ -99,6 +117,8 @@ extern volatile u32 so_main_loop_sleep_us;
 void so_client_queue_pad(const SoLocalPad *pad);
 /* The longest a queued pad waited to be sent since the last call, in us. */
 u32 so_client_take_pad_latency_us(void);
+/* The network thread's longest hold of the lock since the last call, and its parts */
+void so_client_take_hold_us(u32 *total, u32 *send, u32 *step_us);
 
 /* Guards every so_np_* call made outside the network thread. */
 void so_client_lock(void);

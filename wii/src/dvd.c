@@ -26,10 +26,10 @@
 
 /* Where the image is looked for, in order */
 static const char* const s_image_paths[] = {
-    "sd:/apps/melee/game.iso",  "sd:/apps/melee/GALE01.iso",
+    "sd:/apps/melee-unlocked/game.iso",  "sd:/apps/melee-unlocked/GALE01.iso",
     "sd:/games/GALE01.iso",     "sd:/games/melee.iso",
-    "sd:/melee.iso",            "usb:/apps/melee/game.iso",
-    "usb:/apps/melee/GALE01.iso", "usb:/games/GALE01.iso",
+    "sd:/melee.iso",            "usb:/apps/melee-unlocked/game.iso",
+    "usb:/apps/melee-unlocked/GALE01.iso", "usb:/games/GALE01.iso",
     "usb:/games/melee.iso",     "usb:/melee.iso",
 };
 
@@ -178,7 +178,7 @@ void DVDInit(void)
             "No copy of the game was found.\n\n"
             "Put your own dump of Super Smash Bros. Melee (NTSC-U 1.02,\n"
             "GALE01) on the SD card or a USB drive as\n"
-            "  /apps/melee/game.iso  or  /games/melee.iso");
+            "  /apps/melee-unlocked/game.iso  or  /games/melee.iso");
     }
     if (wl_gcm_read(&s_gcm, 0, &s_disk_id, sizeof(s_disk_id)) != WL_OK ||
         memcmp(s_disk_id.gameName, "GALE", 4) != 0 ||
@@ -195,7 +195,7 @@ void DVDInit(void)
     s_entries = s_gcm.entry_count;
     s_names = (const char*) s_fst + s_entries * 12;
     publish_fst();
-    s_dvdlog = wl_platform_fs_exists("sd:/apps/melee/dvdlog");
+    s_dvdlog = wl_platform_fs_exists("sd:/apps/melee-unlocked/dvdlog");
     OSReport("DVD: %s, %u FST entries\n", s_image_path, (unsigned) s_entries);
 
     s_kick.fn = kick;
@@ -217,7 +217,7 @@ static const char* name_of(u32 entry)
     return s_names + (be32(&s_fst[entry * 12]) & 0xFFFFFF);
 }
 
-/* Tests (sd:/apps/melee/dvdlog): each read and path lookup, logged */
+/* Tests (sd:/apps/melee-unlocked/dvdlog): each read and path lookup, logged */
 
 static void dvdlog_read(u32 offset, u32 length, u32 addr)
 {
@@ -516,6 +516,13 @@ static void* io_thread(void* arg)
         }
         /* (IOS's DMA sets no page's Changed bit: rollback's tracking) */
         melee_wii_mmu_touch((u32) block->addr, block->length);
+        {
+            /* (slippi/so_rollback.c: a load keeps what landed after its target) */
+            void so_rollback_note_landed(u32 addr, u32 len) __attribute__((weak));
+            if (r == WL_OK && length && so_rollback_note_landed != NULL) {
+                so_rollback_note_landed((u32) block->addr, length);
+            }
+        }
 
         if (r != WL_OK) {
             OSReport("DVD: read of 0x%x bytes at 0x%x failed (%s)\n",

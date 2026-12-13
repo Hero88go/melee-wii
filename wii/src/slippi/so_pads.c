@@ -41,8 +41,9 @@ void so_local_pads_drop_acked(SoLocalPads *q, s32 min_acked_frame)
 	const SoLocalPad *newest = so_local_pads_newest(q);
 	if (!newest)
 		return;
-	if (min_acked_frame < newest->frame - SO_PADS_MAX_PER_PACKET)
-		min_acked_frame = newest->frame - SO_PADS_MAX_PER_PACKET;
+	/* The newest frame is included. A distance of 128 was 129 pads. */
+	if (q->count > SO_PADS_MAX_PER_PACKET)
+		q->count = SO_PADS_MAX_PER_PACKET;
 	while (q->count > 0 && so_local_pads_at(q, q->count - 1)->frame < min_acked_frame)
 		q->count--;
 }
@@ -222,6 +223,19 @@ s32 so_time_sync_offset(const SoTimeSync *s, int *valid)
 		sum += sorted[i];
 	*valid = 1;
 	return (s32)(sum / (s64)(n - 2 * trim));
+}
+
+/* A peer can catch up before the 30-sample average reflects it.
+ * Use the same trimmed estimator on the last six fresh packets. */
+s32 so_time_sync_recent(const SoTimeSync *s, int *valid)
+{
+	SoTimeSync recent;
+	if (s->count < 6)
+		return so_time_sync_offset(s, valid);
+	recent.count = recent.next = 6;
+	for (u32 k = 0; k < 6; ++k)
+		recent.samples[k] = s->samples[(s->next + SO_TIME_SYNC_SAMPLES - 6 + k) % SO_TIME_SYNC_SAMPLES];
+	return so_time_sync_offset(&recent, valid);
 }
 
 s32 so_time_sync_sample(u64 arrived_us, u32 ping_us, s32 remote_frame, s32 local_frame, u64 local_sent_us)

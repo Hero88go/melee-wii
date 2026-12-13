@@ -93,9 +93,19 @@ static const struct {
 	{ SO_CHAT_DISABLED, "player has chat disabled" },
 };
 
+static char s_mu_line[64];
+
+void so_text_set_mu_line(const char *text)
+{
+	/* Slippi's chat box holds about this much on one line */
+	strlcpy(s_mu_line, text, sizeof(s_mu_line));
+}
+
 const char *so_chat_message_text(u8 id)
 {
 	unsigned i;
+	if (id == SO_CHAT_MU_LINE)
+		return s_mu_line[0] ? s_mu_line : NULL;
 	for (i = 0; i < sizeof(chat_messages) / sizeof(chat_messages[0]); i++)
 		if (chat_messages[i].id == id)
 			return chat_messages[i].text;

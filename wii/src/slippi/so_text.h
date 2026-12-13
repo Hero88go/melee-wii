@@ -25,6 +25,10 @@ enum {
 	SO_TEXT_CHAT_DISABLED = 6,
 };
 #define SO_CHAT_DISABLED 0x10
+/* A Melee Unlocked chat line (YouGame matches): not one of Slippi's ids; its
+ * text is the newest line (so_text_set_mu_line), shown in Slippi's chat */
+#define SO_CHAT_MU_LINE 0xF1
+void so_text_set_mu_line(const char *text);
 
 /* Premade text `id` (with `name` and the chat message for `param` for the
  * chat ids); returns its length, or -1 if `out` is too small or the chat

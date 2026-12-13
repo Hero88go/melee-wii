@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the Homebrew Channel icon (wii/release/apps/melee/icon.png, 128x48)
+"""Draws the Homebrew Channel icon (wii/release/apps/melee-unlocked/icon.png, 128x48)
 in the launcher's colours, with DejaVu Sans Bold (free to use; its licence is
 wii/src/launcher/DejaVu-LICENSE.txt).
 

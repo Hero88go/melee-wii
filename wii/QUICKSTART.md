@@ -1,6 +1,6 @@
 # Quick start
 
-Melee for the Wii runs Super Smash Bros. Melee natively on the Wii, with Slippi Online and 20XX,
+Melee Unlocked runs Super Smash Bros. Melee natively on the Wii, with Slippi Online and 20XX,
 from your own disc image. No game files are included.
 
 ## What you need
@@ -14,19 +14,19 @@ from your own disc image. No game files are included.
 
 ## Setting up
 
-1. Extract the release zip onto the top of the SD card, so it has `/apps/melee/boot.dol` (not
+1. Extract the release zip onto the top of the SD card, so it has `/apps/melee-unlocked/boot.dol` (not
    inside a folder of its own, such as `/melee-wii-v1.1.1/apps/...`). A FAT32 USB drive works in
-   place of the SD card: Melee keeps its settings, saves and Slippi account in `/apps/melee` on
+   place of the SD card: Melee keeps its settings, saves and Slippi account in `/apps/melee-unlocked` on
    whichever drive the Homebrew Channel starts it from.
-2. Add your NTSC 1.02 image as `/apps/melee/game.iso`, on the SD card or a USB drive.
+2. Add your NTSC 1.02 image as `/apps/melee-unlocked/game.iso`, on the SD card or a USB drive.
 3. For Slippi Online, put your Slippi account on the drive you start Melee from:
    - Log in once with [Slippi Launcher](https://slippi.gg) on a PC. That saves your account as a
      file, `user.json`.
    - **Windows:** with that SD card or USB drive in the PC, double-click
-     `Copy my Slippi account (Melee).bat` at the top of it. It copies the account Slippi Launcher
+     `Copy my Slippi account (Melee Unlocked).bat` at the top of it. It copies the account Slippi Launcher
      is logged in to.
    - **macOS, Linux, or by hand:** copy `user.json` from Slippi Launcher's
-     `netplay/User/Slippi/` folder to `/apps/melee/slippi/user.json` on that drive. Slippi
+     `netplay/User/Slippi/` folder to `/apps/melee-unlocked/slippi/user.json` on that drive. Slippi
      Launcher's folder is `%APPDATA%\Slippi Launcher` on Windows,
      `~/Library/Application Support/Slippi Launcher` on macOS and `~/.config/Slippi Launcher` on
      Linux.
@@ -34,14 +34,14 @@ from your own disc image. No game files are included.
    `user.json` is your Slippi login: keep it private.
 4. For 20XX (optional), make a 20XX Hack Pack 5.0.2 image from your 1.02 image with
    [20XX's own creator](https://github.com/DRGN-DRC/20XX-HACK-PACK) and add it as
-   `/apps/melee/20xx.iso`, on the SD card or a USB drive. The launcher then lists **20XX**.
+   `/apps/melee-unlocked/20xx.iso`, on the SD card or a USB drive. The launcher then lists **20XX**.
 
    **Extra menu (optional):** with that image there, turn on **20XX menu** in the launcher's
    Settings. Slippi Online's Online Play screen then has an **Extra** button: 20XX's
    music playlists, stage skins, shield colours and costumes for your online games. They only
    change what your own console shows and plays, so matches stay in sync. It needs a 5.0.2
    image; other versions are untested.
-5. Start **Melee for the Wii** from the Homebrew Channel.
+5. Start **Melee Unlocked** from the Homebrew Channel.
 
 The first start of Slippi Online makes Slippi's menus from your disc, which takes about a minute.
 In the launcher, **Y** (y on a Classic Controller) says what each item still needs, and

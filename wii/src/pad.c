@@ -2,7 +2,7 @@
  * libogc's structure field for field.
  *
  * For testing without a controller (Dolphin run unattended): when
- * sd:/apps/melee/input.txt exists, controller 1 plays it back. Each line is
+ * sd:/apps/melee-unlocked/input.txt exists, controller 1 plays it back. Each line is
  *     FRAME BUTTONS [STICK_X STICK_Y [SUBSTICK_X SUBSTICK_Y]]
  * (FRAME in video frames since the start, BUTTONS the PAD_BUTTON_* bits in
  * hex, the sticks -128 to 127): from that frame on, controller 1 holds them,
@@ -26,7 +26,7 @@
 
 _Static_assert(sizeof(PADStatus) == 12, "PADStatus is libogc's");
 
-#define SCRIPT_PATH "sd:/apps/melee/input.txt"
+#define SCRIPT_PATH "sd:/apps/melee-unlocked/input.txt"
 #define SCRIPT_MAX 1024
 
 typedef struct Step {
@@ -118,6 +118,12 @@ void melee_wii_scene(int kind)
     s_scene = kind;
     s_scene_frame = VIGetRetraceCount();
     s_scene_count++;
+#ifdef MELEE_ORIG_CODE
+    {
+        void melee_wii_online_scene(int kind); /* online_switch.c: Online Play's rows, before its screen */
+        melee_wii_online_scene(kind);
+    }
+#endif
     if (melee_wii_scene_hook != NULL) {
         melee_wii_scene_hook(kind);
     }
@@ -199,6 +205,8 @@ static void load_script(void)
     OSReport("PAD: controller 1 plays %s (%u steps)\n", SCRIPT_PATH, (unsigned) s_steps);
 }
 
+static void apply_step(PADStatus* pad);
+
 static void play_script(PADStatus* status)
 {
     u32 frame = VIGetRetraceCount();
@@ -218,12 +226,21 @@ static void play_script(PADStatus* status)
         } else if (frame - s_base >= next->frame) {
             s_current = *next;
             s_index++;
+            OSReport("PAD: script step %u at frame %u: buttons %04x stick %d,%d (controller 1 err %d)\n", (unsigned) s_index,
+                     (unsigned) (frame - s_base), (unsigned) next->buttons, (int) next->stick[0], (int) next->stick[1],
+                     (int) status[0].err);
         } else {
             break;
         }
     }
+    apply_step(&status[0]);
+}
+
+/* the script's current step on controller 1 (also what Early inputs' poll
+ * sees in the tests) */
+static void apply_step(PADStatus* pad)
+{
     const Step* step = &s_current;
-    PADStatus* pad = &status[0];
     if (pad->err != PAD_ERR_NONE) {
         memset(pad, 0, sizeof(*pad));
         pad->err = PAD_ERR_NONE;
@@ -294,13 +311,90 @@ static u32 classic_ports(PADStatus* status)
     return present;
 }
 
+/* ---- Early inputs ---------------------------------------------------------
+ * With the launcher's Early inputs on, online: the controllers are read at
+ * each poll (2 ms requested), right as the poll
+ * completes, and the game's own read takes that result, so both see the same
+ * data and nothing is read twice. The local player's newest state goes to
+ * slippi/so_suggest.c, which keeps a change that can start an action for the
+ * network thread to send as 3.7.0's input suggestion (mid-frame, half a frame
+ * before the game would send it). Off: nothing here runs. */
+int so_wii_early_inputs(void) __attribute__((weak));
+int so_wii_fast_poll(void) __attribute__((weak));
+static int s_fast_poll;
+void so_suggest_poll_pad(const unsigned char* pad) __attribute__((weak));
+#define EARLY_POLL_MS 2 /* Early inputs: a press seen within 2 ms, not up to 11 */
+static int s_early_on;
+static PADStatus s_early[PAD_MAX_CONTROLLERS];
+static u32 s_early_r;
+static volatile int s_early_new;
+static int s_early_checked;
+
+static void early_poll(uint32_t irq, void* ctx)
+{
+    (void) irq;
+    (void) ctx;
+    s_early_r = PAD_Read(s_early);
+    s_early_new = 1;
+    if (so_suggest_poll_pad != NULL && s_steps != 0) {
+        PADStatus scripted = s_early[0]; /* tests: the script plays controller 1 */
+        apply_step(&scripted);
+        so_suggest_poll_pad((const unsigned char*) &scripted);
+    } else if (so_suggest_poll_pad != NULL) {
+        for (int chan = 0; chan < PAD_MAX_CONTROLLERS; chan++) {
+            if (s_early[chan].err == PAD_ERR_NONE) { /* the first connected controller: the local player's */
+                so_suggest_poll_pad((const unsigned char*) &s_early[chan]);
+                break;
+            }
+        }
+    }
+}
+
+static u32 read_pads(PADStatus* status)
+{
+    if (!s_early_checked) {
+        s_early_checked = 1;
+        s_fast_poll = so_wii_fast_poll != NULL && so_wii_fast_poll();
+        if (s_fast_poll) {
+            SI_SetSamplingRate(EARLY_POLL_MS);
+            OSReport("pad: Fast polling requested (%d ms)\n", EARLY_POLL_MS);
+        }
+        if (so_wii_early_inputs != NULL && so_wii_early_inputs()) {
+            s_early_on = SIRegisterPollingHandler((__OSInterruptHandler) early_poll);
+            if (s_early_on) {
+                SI_SetSamplingRate(EARLY_POLL_MS);
+            }
+            OSReport("pad: Early inputs: the controllers are read at each poll, every %d ms%s\n", EARLY_POLL_MS,
+                     s_early_on ? "" : " (NOT: no handler slot)");
+        }
+    }
+    if (s_early_on) {
+        BOOL enabled = OSDisableInterrupts();
+        if (s_early_new) {
+            u32 r = s_early_r;
+            memcpy(status, s_early, sizeof(s_early));
+            s_early_new = 0;
+            OSRestoreInterrupts(enabled);
+            return r;
+        }
+        OSRestoreInterrupts(enabled);
+    }
+    return PAD_Read(status);
+}
+
+/* wii/src/hud.c: the character select screen's egg (Bailey and Walter) */
+void melee_wii_hud_pads(PADStatus* status);
+
 u32 PADRead(PADStatus* status)
 {
-    u32 r = PAD_Read(status);
+    u32 r = read_pads(status);
     r |= classic_ports(status);
     if (s_steps != 0) {
         play_script(status);
     }
+#ifdef MELEE_ORIG_CODE
+    melee_wii_hud_pads(status);
+#endif
     return r;
 }
 
@@ -355,6 +449,9 @@ void PADControlMotor(s32 chan, u32 command)
  * one. */
 void PADSetSamplingRate(unsigned long msec)
 {
+    if ((s_early_on || s_fast_poll) && msec > EARLY_POLL_MS) {
+        msec = EARLY_POLL_MS;
+    }
     SI_SetSamplingRate(msec);
 }
 

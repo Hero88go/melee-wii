@@ -15,18 +15,29 @@
  * fix, PAL balance, convenience mods, frozen stages, gameplay rules,
  * widescreen), as its loader applies them. */
 
+#include "so_ygws.h"
+#include "so_suggest.h"
 #include <ogc/cache.h>
 
 #include "so_client.h"
+#include "so_exi.h"
+#include "so_mu_wire.h"
 #include "so_console.h"
 #include "so_gamelog.h"
 #include "so_rollback.h"
 #include "so_config.h"
 #include "so_files.h"
 #include "so_platform.h"
+#include "so_provider.h"
 #include "so_util.h"
 #include "so_wii.h"
+#include "so_https.h"
+#include "so_logsend.h"
+#include "so_json.h"
+#include "../launcher.h"
+#include <stdlib.h>
 #include "string.h"
+#include <stdio.h>
 
 #define BLOB(name)                                                            \
     extern const u8 melee_gecko_##name[];                                     \
@@ -228,12 +239,82 @@ static int apply_online_boot(int wifi, int manual)
     return melee_wii_gecko_apply(codes, len);
 }
 
+static u32 UpdateWatchThread(void* unused); /* (below: a newer release, said on Online Play) */
 static SoWiiSettings s_copy;
+static int s_yg_linked; /* a YouGame account is linked (so_wii_start) */
+static int s_local_badge; /* this Wii's account wears the DEV tag: 1 the developer's, 2 Seimi's */
+
+/* The accounts on this Wii (Slippi's user.json, YouGame's saved sign-in),
+ * as Melee Unlocked's h_player_badge names them by their codes */
+static int local_badge(void)
+{
+    static char text[1024];
+    SoUser user;
+    char code[24], name[48];
+    int n = so_read_file(SO_USER_PATH, text, sizeof(text) - 1), badge = 0;
+    if (n > 0) {
+        text[n] = '\0';
+        if (so_user_parse(&user, text, (u32)n) == 0)
+            badge = so_mu_badge(user.connect_code);
+        memset(&user, 0, sizeof(user));
+    }
+    memset(text, 0, sizeof(text));
+    if (!badge && so_ygws_saved_code(code, sizeof(code)))
+        badge = so_mu_badge(code);
+    /* a sign-in saved before its code was (1.2.9 and older): the account's name */
+    if (!badge && so_ygws_saved_account(name, sizeof(name)) > 0) {
+        int i;
+        for (i = 0; name[i]; i++)
+            name[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] + 32) : name[i];
+        badge = strcmp(name, "<dev-c>") == 0 ? 4 : strcmp(name, "<dev-a>") == 0 ? 1 : strcmp(name, "<dev-b>") == 0 || strcmp(name, "<dev-b-alt>") == 0 ? 2 : 0;
+    }
+    return badge;
+}
+
+/* src/melee/if/ifnametag.c: the DEV tag over a port. Online, by the connect
+ * code matchmaking named for that port; offline (every other mode), the
+ * Wii's own account on its first human player. */
+/* wii/src/hud.c: Settings' "Network overlay" in this online session */
+int so_wii_net_overlay(void)
+{
+    const SoWiiSettings* settings = so_wii_settings();
+    return settings != NULL && settings->online && settings->net_overlay;
+}
+
+/* Tests only (Melee Unlocked's MELEE_TEST_DEV_TAG): /slippi/test_dev_tag.txt
+ * "<port 0-3>:<look 1|2>" shows that tag on that port */
+static int s_test_slot = -1, s_test_look;
+
+int so_wii_player_badge(int slot, int first_human)
+{
+    int online = so_exi_player_badge(slot);
+    if (s_test_slot >= 0)
+        return slot == s_test_slot ? s_test_look : 0;
+    if (online == -2)
+        return s_local_badge;
+    if (online >= 0)
+        return online;
+    return first_human ? s_local_badge : 0;
+}
 static const SoWiiSettings* s_settings;
 
 const SoWiiSettings* so_wii_settings(void)
 {
     return s_settings;
+}
+
+/* wii/src/pad.c: Early inputs in this online session (the controller is then
+ * read at each of the game's polls) */
+int so_wii_early_inputs(void)
+{
+    return s_settings != NULL && s_settings->online && s_settings->early_inputs;
+}
+
+/* Half VB counts polls to schedule the frame. Preserve its original phase. */
+int so_wii_fast_poll(void)
+{
+    return s_settings && s_settings->fast_poll &&
+           (s_settings->online || s_settings->lag != SO_WII_LAG_PD_HALF_VB);
 }
 
 int so_wii_rumble(void)
@@ -250,9 +331,43 @@ int so_wii_start(const SoWiiSettings* settings)
 {
     s_copy = *settings; /* (the launcher's are gone once it returns) */
     s_settings = settings = &s_copy;
+    so_suggest_configure(settings->online && settings->early_inputs); /* before any connection: the build message says so */
+    {
+        /* a YouGame account linked in the launcher (read once, here: files are read from this thread) */
+        char name[48];
+        s_yg_linked = settings->online && so_ygws_saved_account(name, sizeof(name)) > 0;
+    }
     if (settings->root[0] != '\0') {
         so_platform_set_root(settings->root);
     }
+    if (settings->online) {
+        so_ygws_preload_session(); /* (here, not on the YouGame session's thread) */
+    }
+    {
+        /* wii/src/hud.c and main.c: each part only when its switch is on */
+        void melee_wii_hud_enable(int mask) __attribute__((weak));
+        void melee_wii_dev_tag_patch(void) __attribute__((weak));
+        int mask = (settings->dev_tag ? 1 : 0) | (settings->css_code ? 2 : 0) |
+                   (settings->online && settings->net_overlay ? 4 : 0);
+        if (melee_wii_hud_enable != NULL)
+            melee_wii_hud_enable(mask);
+        if (settings->dev_tag && melee_wii_dev_tag_patch != NULL)
+            melee_wii_dev_tag_patch();
+        so_log("wii: DEV tag %s, character select code %s, network overlay %s", settings->dev_tag ? "on" : "off",
+               settings->css_code ? "on" : "off", mask & 4 ? "on" : "off");
+    }
+    s_local_badge = local_badge();
+    {
+        char t[8];
+        int n = so_read_file("/slippi/test_dev_tag.txt", t, sizeof(t) - 1);
+        if (n >= 3 && t[0] >= '0' && t[0] <= '3' && t[1] == ':') {
+            s_test_slot = t[0] - '0';
+            s_test_look = t[2] == '4' ? 4 : t[2] == '2' ? 2 : 1;
+            so_log("wii: test: the DEV tag (look %d) on port %d", s_test_look, s_test_slot + 1);
+        }
+    }
+    if (s_local_badge)
+        so_log("wii: this Wii's account wears the DEV tag (look %d)", s_local_badge);
     so_replay_enable(settings->replays);
     so_gamelog_enable(settings->online && settings->diagnostics);
     so_rollback_set(settings->online); /* online play is rollback only */
@@ -261,7 +376,20 @@ int so_wii_start(const SoWiiSettings* settings)
     }
     if (settings->online) {
         int res;
+        {
+            /* YouGame names this copy by its program: <root>/../boot.dol */
+            char dol[96];
+            const char* cut = strrchr(settings->root, '/');
+            int n = cut ? (int)(cut - settings->root) : 0;
+            if (n > (int)sizeof(dol) - 10)
+                n = 0;
+            memcpy(dol, settings->root, (size_t)n);
+            strlcpy(dol + n, "/boot.dol", sizeof(dol) - (size_t)n);
+            so_client_set_provider(settings->provider, dol);
+        }
         res = so_client_init();
+        if (res >= 0 && so_thread_start(UpdateWatchThread, NULL, NULL, 64 * 1024, 1) < 0)
+            so_log("wii: the update watch did not start");
         if (res < 0) {
             so_log("wii: the online client did not start (%d)", res);
             return res;
@@ -351,4 +479,110 @@ int so_wii_start(const SoWiiSettings* settings)
     }
     list_end();
     return 0;
+}
+
+/* ---- Slippi / YouGame from the Online Play screen (online_switch.c) ----- */
+
+int so_wii_provider(void)
+{
+    if (s_settings == NULL || !s_settings->online || so_client_state() == SO_CLIENT_OFF)
+        return -1;
+    return so_client_provider();
+}
+
+int so_wii_yougame_linked(void)
+{
+    return s_yg_linked;
+}
+
+int so_wii_switch_provider(int provider)
+{
+    if (s_settings == NULL || !s_settings->online)
+        return SO_SWITCH_OFF;
+    return so_client_switch_provider(provider);
+}
+
+/* A newer release, found while playing (owner 12-11: "pop up when they are playing and tell them it's
+ * available"): Online Play's description line says so. Checked by a thread of the lowest priority,
+ * a minute after the start and then every 10 minutes, never during a match. */
+static char s_update[24];
+
+/* The online client idle (no search, no connection, no match) for `secs` in a row, waited for up to
+ * `max_secs`: 1 when it was. Background network work (a TLS connection, seconds on a Wii's Wi-Fi) runs
+ * only then, never beside a search or a match's start (a tester 12-11: matches froze at "Ready") */
+static int idle_for(u32 secs, u32 max_secs)
+{
+    u32 quiet = 0;
+    for (u32 t = 0; t < max_secs; t++) {
+        SoClientState st = so_client_state();
+        int idle = st == SO_CLIENT_IDLE || st == SO_CLIENT_OFF || st == SO_CLIENT_ERROR;
+        quiet = idle ? quiet + 1 : 0;
+        if (quiet >= secs)
+            return 1;
+        so_sleep_us(1000000u);
+    }
+    return 0;
+}
+
+static u32 UpdateWatchThread(void* unused)
+{
+    (void) unused;
+    /* each online session's start, sent (owner 12-11: logs more reliably; a run that dies later still
+     * shows), when the client is idle; a session that searches at once has its game-over log instead */
+    so_sleep_us(15u * 1000000u);
+    if (idle_for(3, 45))
+        so_logsend_trigger("online session start");
+    for (;;) {
+        /* (off since 1.2.30: a tester 12-11, his Wii froze in the menus right after this check's TLS
+         * connection; the launcher's start installs updates by itself) */
+        if (0 && !s_update[0] && idle_for(30, 600)) {
+            u8* body = NULL;
+            u32 len = 0;
+            char error[96], tag[24];
+            if (so_https_get(MELEE_WII_UPDATE_URL, "application/json", "melee-wii/" MELEE_WII_VERSION, 64u * 1024,
+                             &body, &len, NULL, NULL, error, sizeof(error)) == 0 && body != NULL) {
+                SoJson doc;
+                if (so_json_parse(&doc, (const char*) body, len) == 0 && so_json_type(&doc) == SO_JSON_OBJECT) {
+                    so_json_get_string(&doc, "tag_name", tag, sizeof(tag), "");
+                    {
+                        const char* v = tag[0] == 'v' ? tag + 1 : tag;
+                        if (v[0] && so_version_newer(v, MELEE_WII_VERSION)) {
+                            strlcpy(s_update, v, sizeof(s_update));
+                            so_log("update: %s is out (this is " MELEE_WII_VERSION "): Online Play says so", s_update);
+                        }
+                    }
+                }
+            }
+            free(body);
+        }
+        so_sleep_us(600u * 1000000u);
+    }
+    return 0;
+}
+
+void so_wii_provider_hint(int refused, char* out, int size)
+{
+    if (refused >= 0 && s_update[0]) {
+        snprintf(out, (size_t) size, "Update %s is out: restart Melee to get it", s_update);
+        return;
+    }
+    if (refused < 0) {
+        snprintf(out, (size_t) size, "%s", so_provider_refusal((SoSwitchResult) refused));
+        return;
+    }
+    so_provider_hint(so_client_provider(), so_client_have_account(), out, size);
+}
+
+int so_wii_unranked_provider(void)
+{
+    if (s_settings == NULL || !s_settings->online || so_client_state() == SO_CLIENT_OFF)
+        return -1;
+    return so_client_unranked_provider();
+}
+
+int so_wii_set_unranked(int provider)
+{
+    if (s_settings == NULL || !s_settings->online)
+        return SO_SWITCH_OFF;
+    return so_client_set_unranked(provider);
 }

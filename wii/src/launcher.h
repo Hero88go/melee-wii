@@ -7,10 +7,15 @@
 #include <stddef.h>
 
 #ifndef MELEE_WII_VERSION /* (the host tests set their own) */
-#define MELEE_WII_VERSION "1.1.1"
+#define MELEE_WII_VERSION "1.2.44"
 #endif
-/* Where the launcher looks for newer releases (launcher/update.c) */
-#define MELEE_WII_UPDATE_REPO "wize-logic/melee-wii"
+/* Where the launcher looks for newer releases (launcher/update.c): the YouGame build's page, a
+ * file shaped as GitHub's latest-release answer (tag_name, assets: name, browser_download_url,
+ * digest). Not wize-logic/melee-wii's releases: those have no YouGame. Cloudflare Pages' TLS
+ * roots (GTS, ISRG) are in so_tls_ta.c. */
+#ifndef MELEE_WII_UPDATE_URL
+#define MELEE_WII_UPDATE_URL "https://melee-wii-yougame.pages.dev/releases/unlocked/latest.json"
+#endif
 
 enum { LAUNCH_MELEE, LAUNCH_ONLINE, LAUNCH_MOD };
 
@@ -19,7 +24,7 @@ enum { LAUNCH_MELEE, LAUNCH_ONLINE, LAUNCH_MOD };
  * is given without a setting of the player's asking for it) */
 #define LAUNCH_SCREEN_AUTO 3
 
-/* apps/melee/settings.ini (on the drive the port started from). The online rumble and input delay are
+/* apps/melee-unlocked/settings.ini (on the drive the port started from). The online rumble and input delay are
  * Slippi's own files (rumble.txt, config.ini in its folder); the character
  * select screen writes delay.txt, the Manual delay's number. */
 typedef struct LauncherSettings {
@@ -40,6 +45,13 @@ typedef struct LauncherSettings {
     int xx_menu; /* 20XX's menu in Slippi Online, from a 20XX image (mod_values.c) */
     int diagnostics; /* a record of each online game's timing in logs/diag (slippi/so_gamelog.c) */
     char mod_path[160]; /* LAUNCH_MOD: the modded image (20XX), launcher/mods.c */
+    int provider; /* LAUNCH_ONLINE's matchmaking: 0 Slippi, 1 YouGame (slippi/so_yg.h) */
+    int fast_poll;      /* optional 2 ms GC sampling, independent of prediction */
+    int early_inputs; /* the opponents' mid-frame inputs in predictions (slippi/so_suggest.c), off */
+    int net_overlay;  /* the ping, delay, rollbacks and a ping graph over online games (hud.c), off */
+    int auto_update;  /* a newer release found at start is installed by itself (launcher/ui.c), on */
+    int dev_tag;      /* the developers' DEV tag in game (hud.c), off */
+    int css_code;     /* the character select's Bailey / Walter code (hud.c), off */
 } LauncherSettings;
 
 void launcher_mod_start(const LauncherSettings* s, void (*progress)(const char* name, int done, int total));
@@ -47,7 +59,7 @@ void launcher_settings_default(LauncherSettings* s);
 int launcher_settings_load(LauncherSettings* s, const char* path);
 int launcher_settings_save(const LauncherSettings* s, const char* path);
 
-/* apps/melee on the drive the port was started from (main.c) */
+/* apps/melee-unlocked on the drive the port was started from (main.c) */
 const char* melee_wii_app_dir(void);
 const char* melee_wii_slippi_dir(void);
 const char* melee_wii_settings_path(void);

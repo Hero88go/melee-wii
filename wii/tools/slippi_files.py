@@ -3,10 +3,10 @@
 On a PC, Slippi Dolphin runs Slippi's online codeset and serves Slippi's menu
 files to the game. On the Wii, the port does the same from the SD card:
 
-    /apps/melee/slippi/netplay.gct   the online codeset: what Slippi Dolphin runs,
+    /apps/melee-unlocked/slippi/netplay.gct   the online codeset: what Slippi Dolphin runs,
                               minus its music hooks (on a PC, Dolphin plays
                               the music; on a Wii the game does, as normal)
-    /apps/melee/slippi/files/<name>  Slippi's menu files: the files Slippi Dolphin
+    /apps/melee-unlocked/slippi/files/<name>  Slippi's menu files: the files Slippi Dolphin
                               ships, and its patches applied to your disc's
                               menus
 
@@ -22,7 +22,7 @@ launcher applies them on the Wii, wii/src/launcher/files.c). For development it 
     python wii/tools/slippi_files.py --iso "Melee.iso" --out E:/
     python wii/tools/slippi_files.py --files extracted/files --out staging/
 
-Nothing is written outside --out/apps/melee/slippi/; user.json and config.ini there
+Nothing is written outside --out/apps/melee-unlocked/slippi/; user.json and config.ini there
 are left alone.
 """
 import argparse
@@ -299,8 +299,8 @@ def open_disc(path):
 
 
 def make_files(disc, root, log=print):
-    """Writes ROOT/apps/melee/slippi/netplay.gct and ROOT/apps/melee/slippi/files/."""
-    out = Path(root) / 'apps/melee/slippi'
+    """Writes ROOT/apps/melee-unlocked/slippi/netplay.gct and ROOT/apps/melee-unlocked/slippi/files/."""
+    out = Path(root) / 'apps/melee-unlocked/slippi'
     files_out = out / 'files'
     files_out.mkdir(parents=True, exist_ok=True)
 

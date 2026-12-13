@@ -13,6 +13,9 @@
 #include <tuxedo/tick.h>
 
 #include "melee_wii.h"
+#include "match_pacing.h"
+
+#define SDK_INTERRUPT_DSP_AI 5
 
 typedef int16_t SdkInterrupt;
 typedef void (*SdkInterruptHandler)(SdkInterrupt interrupt, void* context);
@@ -109,6 +112,8 @@ static void trampoline(KIrqId id, void* user)
     SdkInterrupt interrupt = (SdkInterrupt) (uintptr_t) user;
     SdkInterruptHandler handler = s_handlers[interrupt];
     if (handler != NULL) {
+        if (interrupt == SDK_INTERRUPT_DSP_AI)
+            cadence_sample(&melee_audio_cadence, 7);
 #if IRQ_AUDIT
         uint32_t pages[32];
         int n;
@@ -149,7 +154,6 @@ SdkInterruptHandler __OSSetInterruptHandler(SdkInterrupt interrupt,
 #define DSPCSR_AIDINTMSK 0x0010
 #define DSPCSR_DSPINT 0x0080
 #define DSPCSR_DSPINTMSK 0x0100
-#define SDK_INTERRUPT_DSP_AI 5
 #define SDK_INTERRUPT_DSP_DSP 7
 
 int melee_wii_irq_service_audio(void)
@@ -159,6 +163,7 @@ int melee_wii_irq_service_audio(void)
         int any = 0;
         uint16_t csr = DSPCSR;
         if ((csr & DSPCSR_AIDINT) && (csr & DSPCSR_AIDINTMSK) && s_handlers[SDK_INTERRUPT_DSP_AI] != NULL) {
+            cadence_sample(&melee_audio_cadence, 7);
             s_handlers[SDK_INTERRUPT_DSP_AI](SDK_INTERRUPT_DSP_AI, s_context);
             any++;
         }

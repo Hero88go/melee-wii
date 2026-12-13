@@ -639,9 +639,12 @@ static int menu_event(int event)
 /* ---- the game's calls the port takes over -------------------------------- */
 
 /* mnMain_Scene_OnFrame's call of mn_8022F218 (L+R+Start), each frame of the
- * main menu: Y opens the menu from the screens above, where a hint says so */
+ * main menu: Z on Online Play switches Slippi / YouGame (online_switch.c); Y
+ * opens the menu from the screens above, where a hint says so */
 int melee_wii_menu_frame(void)
 {
+    void melee_wii_online_switch_frame(void); /* online_switch.c: Z, Slippi or YouGame */
+    melee_wii_online_switch_frame();
     if (s_root != NULL) {
         BOOL here = MAIN_MENU_KIND == MENU_KIND_MAIN || MAIN_MENU_KIND == MENU_KIND_ONLINE;
         /* No on-screen "Y 20XX MENU" hint: the Extra button is the entry on the

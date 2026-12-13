@@ -15,6 +15,11 @@
  * on (a stop with them off leaves nothing, as before). */
 
 #include <gccore.h>
+
+/* slippi/so_logsend.c, so_platform_ogc.c: a crash's or a freeze's log sent at once */
+void so_logsend_trigger(const char* why) __attribute__((weak));
+void so_log(const char* fmt, ...) __attribute__((weak));
+
 #include <ogc/lwp_watchdog.h>
 #include <tuxedo/ppc/context.h>
 #include <stdio.h>
@@ -233,6 +238,19 @@ void melee_wii_stall_tick(void* user)
     WL_LOG_W("melee", "stall: %u waits so far, %u retraces; sound bank moves under way %d", (unsigned) s_waits,
              (unsigned) VIGetRetraceCount(), *(volatile int*) 0x804D773Cu /* sfxGroupDataReaddressCounter */);
     wl_platform_log_flush();
+    /* sent now, not at the next start (owner 12-11: "get his logs more reliably"): the freeze's lines into
+     * the online log, and that log to the collector (the network thread still runs) */
+    {
+        static int sent;
+        if (!sent && so_logsend_trigger != NULL && so_log != NULL) {
+            const PPCContext* c = (const PPCContext*) ~(u32) s_main;
+            sent = 1;
+            so_log("freeze: no new frame for %u s; the game's main thread %s (kind %d), at %08x, lr %08x",
+                   (unsigned) ticks_to_secs(now - last), kind == 0 ? "runs" : "waits", kind, (unsigned) c->pc,
+                   (unsigned) c->lr);
+            so_logsend_trigger("freeze (live)");
+        }
+    }
 }
 
 /* ---- a step number on the screen ------------------------------------------
@@ -292,6 +310,7 @@ void melee_wii_screen_mark(unsigned int n)
 
 #include <string.h>
 #include <tuxedo/ppc/exception.h>
+
 
 extern char _SDA_BASE_[];
 extern char _SDA2_BASE_[];
@@ -374,6 +393,18 @@ static void crash_report(void)
     report_calls(c->gpr[1]);
     report_hardware();
     wl_platform_log_flush();
+    /* sent now as well (the crash screen keeps the system running: RESET still works) */
+    if (so_logsend_trigger != NULL && so_log != NULL) {
+        so_log("crash: %s at %08x, lr %08x, data address %08x, DSISR %08x", name, (unsigned) c->pc, (unsigned) c->lr,
+               (unsigned) s_crash_dar, (unsigned) s_crash_dsisr);
+        for (int i = 0; i < 32; i += 8) {
+            so_log("crash: r%-2d %08x %08x %08x %08x %08x %08x %08x %08x", i, (unsigned) c->gpr[i],
+                   (unsigned) c->gpr[i + 1], (unsigned) c->gpr[i + 2], (unsigned) c->gpr[i + 3],
+                   (unsigned) c->gpr[i + 4], (unsigned) c->gpr[i + 5], (unsigned) c->gpr[i + 6],
+                   (unsigned) c->gpr[i + 7]);
+        }
+        so_logsend_trigger("crash (live)");
+    }
     crash_screen(name, c);
 }
 
@@ -659,6 +690,7 @@ static u32 __attribute__((noinline)) count_caller(const u32* sp)
     return stack_word(sp) ? sp[1] : 0;
 }
 static volatile u32 s_irq_other_caller;
+static u32 s_irq_other_ring[128][2], s_irq_other_frames;
 
 BOOL melee_wii_frame_wait_irq_off(void)
 {
@@ -672,6 +704,14 @@ BOOL melee_wii_frame_wait_irq_off(void)
         u32 caller = count_caller((const u32*) __builtin_frame_address(0));
         if (caller != FRAME_WAIT_RETURN) {
             if (s_irq_other_caller == 0) {
+                /* (1.2.32) the turns before it kept too: a tester's and a Colombian Wii's runs that froze
+                 * were the only ones with this, so what left them off goes in the log */
+                u32 next = melee_wii_irq_ring_next;
+                for (u32 i = 0; i < 128; i++) {
+                    s_irq_other_ring[i][0] = melee_wii_irq_ring[(next + i) % 128][0];
+                    s_irq_other_ring[i][1] = melee_wii_irq_ring[(next + i) % 128][1];
+                }
+                s_irq_other_frames = s_frames;
                 s_irq_other_caller = caller;
             }
             return FALSE;
@@ -695,7 +735,20 @@ static void irq_left_note(void)
     if (s_irq_other_caller != 0 && !other_noted) {
         other_noted = 1;
         WL_LOG_I("melee", "irq: the pads' count called with interrupts off, from %08x (Slippi's code: left as "
-                 "they are)", (unsigned) s_irq_other_caller);
+                 "they are), after %u frames shown; the turns before (caller/kind):", (unsigned) s_irq_other_caller,
+                 (unsigned) s_irq_other_frames);
+        for (int i = 128 - 48; i < 128; i += 8) {
+            WL_LOG_I("melee", "irq:   %08x/%x %08x/%x %08x/%x %08x/%x %08x/%x %08x/%x %08x/%x %08x/%x",
+                     (unsigned) s_irq_other_ring[i + 0][0], (unsigned) s_irq_other_ring[i + 0][1],
+                     (unsigned) s_irq_other_ring[i + 1][0], (unsigned) s_irq_other_ring[i + 1][1],
+                     (unsigned) s_irq_other_ring[i + 2][0], (unsigned) s_irq_other_ring[i + 2][1],
+                     (unsigned) s_irq_other_ring[i + 3][0], (unsigned) s_irq_other_ring[i + 3][1],
+                     (unsigned) s_irq_other_ring[i + 4][0], (unsigned) s_irq_other_ring[i + 4][1],
+                     (unsigned) s_irq_other_ring[i + 5][0], (unsigned) s_irq_other_ring[i + 5][1],
+                     (unsigned) s_irq_other_ring[i + 6][0], (unsigned) s_irq_other_ring[i + 6][1],
+                     (unsigned) s_irq_other_ring[i + 7][0], (unsigned) s_irq_other_ring[i + 7][1]);
+        }
+        wl_platform_log_flush();
     }
     if (n != s_irq_left_noted && (s_irq_left_noted == 0 || n >= s_irq_left_noted * 16)) {
         int first = s_irq_left_noted == 0;

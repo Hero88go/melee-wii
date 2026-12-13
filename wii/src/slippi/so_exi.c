@@ -4,11 +4,22 @@
  * which this follows; byte layouts are in docs/EXI_DEVICE_SPEC.md (repository root).
  */
 #define SO_FILE_ID "exi"
+#include "so_wii.h"
+#include "../frame_budget.h"
+/* Host fixtures link without the Wii video driver. */
+void melee_frame_phase(unsigned, unsigned, unsigned) __attribute__((weak));
+const FrameSample* melee_frame_miss(unsigned) __attribute__((weak));
+#define PHASE(p,f,w) do { if (melee_frame_phase) melee_frame_phase(p,f,w); } while (0)
+#include "so_suggest.h"
+#include "so_logsend.h"
 #include "so_exi.h"
 #include "so_gamelog.h"
 #include "so_rollback.h"
 #include "so_alloc.h"
 #include "so_client.h"
+#include "so_yg.h"
+#include "so_ygws.h"	/* YouGame Ranked's set */
+#include "so_mu_wire.h"	/* chat lines, the DEV tag */
 #include "so_entropy.h"
 #include "so_files.h"
 #include "so_netplay.h"
@@ -125,6 +136,10 @@ int so_exi_online_mode(void)
 	return so_client_online_game();
 }
 
+/* The developers' DEV tag per port in this online match, by the connect code
+ * matchmaking named (so_mu_badge); kept as the match is answered below */
+static volatile u8 s_badge[4];
+
 int so_exi_is_online_command(u8 cmd)
 {
 	return (cmd >= CMD_ONLINE_INPUTS && cmd <= CMD_REPORT_MATCH_STATUS_UPDATE) ||
@@ -196,6 +211,11 @@ static struct {
 	int pool_count;
 	u8 sent_chat;	/* remote_sent_chat_message_id */
 	char forced_error[64];	/* forcedError: shown until the lobby ends */
+	/* YouGame Ranked: the game's id for the room, from what both games agreed
+	 * (yougame_link.cpp game_started(rng, stage)); the set ended by itself */
+	long long yg_rng;
+	int yg_stage;
+	u8 yg_in_set, yg_set_over;
 
 	s32 last_frame;	/* of the previous ONLINE_INPUTS */
 	int dummies_sent;	/* the delay frames' empty pads, this game */
@@ -231,11 +251,28 @@ static struct {
 	} game;
 	int initialised;
 
+	/* CMD_OVERWRITE_SELECTIONS: Ranked's GameSetup result (stage + each
+	 * port's character and colour), applied by port over the picks the
+	 * players sent, as Melee Unlocked's g_overwrite_selections. Kept until
+	 * the connection is cleaned up. */
+	u8 ow_count;
+	u8 ow_char[4], ow_color[4];
+	u16 ow_stage;
+
 	SoExiStats stats;
 } x;
 
+int so_exi_player_badge(int slot)
+{
+	if (slot < 0 || slot > 3 || !so_client_online_game())
+		return -1;
+	return s_badge[slot] ? s_badge[slot] : (slot == x.local_idx ? -2 : 0);
+}
+
 /* wii/src/overlay.c (the Wii build with the game's own code) */
 void melee_wii_ping_text(int ms) __attribute__((weak));
+/* wii/src/hud.c: the network panel's numbers, each frame of an online game */
+void melee_wii_hud_net(s32 frame, u32 ping_us, u32 delay, u32 rollbacks, u32 waited) __attribute__((weak));
 /* wii/src/mod_fighters.c (20XX's costumes are this console's player's only):
  * that player's character and costume in the match made, or -1 while none is */
 void melee_wii_costumes_match(int character, int costume) __attribute__((weak));
@@ -334,9 +371,15 @@ static int client_up(void)
 /* handleConnectionCleanup */
 static void cleanup(void)
 {
+	/* Leaving a Ranked set it has not finished concedes it (Slippi's status 40
+	 * in Melee Unlocked); a set over by itself is not conceded */
+	if (x.yg_in_set && !x.yg_set_over)
+		so_ygws_ranked_quit();
+	x.yg_in_set = x.yg_set_over = 0;
 	if (client_up())
 		so_client_cancel();
 	reset_selections(&x.local_sel);
+	x.ow_count = 0;
 	x.pool_count = 0;
 	x.have_client = 0;
 	x.sent_chat = 0;
@@ -394,7 +437,7 @@ static int stage_allowed(u16 stage)
  * then has one side wait a frame (this one after a longer delay, the
  * opponent after a shorter). Hence few changes: the ping is the median of
  * the last 3 s of a game's readings, a change needs it 5 ms past the
- * delay's limit (so_config_auto_delay: 50 and 100 ms) for 3 s, and none
+ * adjustment threshold for 3 s, and none
  * comes within 10 s of the game's start or of the last.
  *
  * The offsets are the codeset's (netplay.gct, as Slippi's
@@ -459,7 +502,7 @@ static int adj_wanted(s32 frame, u8 delay)
 {
 	const SoConfig *cfg = so_client_config();
 	u32 ping = so_np_max_ping_us() / 1000;
-	int base, tier, want = 0;
+	int want = 0;
 	if (ping != 0) {
 		s_adj.ping_ms[s_adj.pings % ADJ_PINGS] = (u8)(ping > 255 ? 255 : ping);
 		s_adj.pings++;
@@ -469,11 +512,11 @@ static int adj_wanted(s32 frame, u8 delay)
 	if (frame % ADJ_EVERY != 0 || s_adj.pings < ADJ_PINGS)
 		return 0;
 	s_adj.median_ms = adj_median();
-	base = so_config_auto_delay(cfg->wifi, 0);	/* the least: the delay up to 50 ms */
-	tier = (int)delay - base;
-	if (tier < 2 && s_adj.median_ms > (u32)(tier <= 0 ? 50 : 100) + ADJ_MARGIN_MS)
+	/* A Wi-Fi profile is always two. Keep a 5 ms hysteresis band on
+	 * either side of the wired Auto threshold. */
+	if (!cfg->wifi && delay == 1 && s_adj.median_ms > 20 + ADJ_MARGIN_MS)
 		want = 1;
-	else if (tier > 0 && s_adj.median_ms + ADJ_MARGIN_MS < (u32)(tier == 1 ? 50 : 100))
+	else if (!cfg->wifi && delay == 2 && s_adj.median_ms + ADJ_MARGIN_MS < 20)
 		want = -1;
 	if (want == 0 || want != s_adj.want) {
 		s_adj.want = (s8)want;
@@ -500,7 +543,7 @@ static int adj_apply(s32 frame, u8 delay, int step)
 	u32 odb = so_game_word(ODB_POINTER), txb;
 	volatile u8 *o, *t;
 	int d = delay, n = d + step, i, k;
-	if (n < 1 || n > 9)
+	if (n < 1 || n > 2)
 		return 0;
 	if (!s_adj.have_last || s_adj.last_play != frame - 1 || s_adj.last_pad.frame != frame + d - 1)
 		return 0;	/* (a frame asked again, or waited for: another time) */
@@ -660,10 +703,17 @@ static void fill_remote_inputs(u8 *r, s32 frame, s32 finalized, int remotes)
 		for (k = 0; k < ROLLBACK_MAX_FRAMES; k++)
 			so_np_remote_pad(i, nums[i] - k, pads + k * PAD_FULL_SIZE);
 		so_put_u32(r + RXB_DESPAWN_FRAMES + i * 4, (u32)so_np_despawn_frame(i));
-		/* the frames past the newest: the newest again (no input
-		 * suggestions here) */
-		for (k = 0; k < ROLLBACK_MAX_FRAMES; k++)
-			memcpy(predicted + k * PAD_FULL_SIZE, pads, PAD_FULL_SIZE);
+		/* Slippi's ordinary hold-last prediction requires no suggestion
+		 * mutex, temporary buffer, or extra peer lookup. */
+		if (!so_suggest_configured()) {
+			for (k = 0; k < ROLLBACK_MAX_FRAMES; k++)
+				memcpy(predicted + k * PAD_FULL_SIZE, pads, PAD_FULL_SIZE);
+		} else {
+			_Static_assert(SO_SUGGEST_FRAMES == ROLLBACK_MAX_FRAMES &&
+			               SO_SUGGEST_REPORT == PAD_FULL_SIZE, "prediction report dimensions");
+			so_suggest_fill(i, nums[i], !so_np_player_active(so_np_remote_player_idx(i)), pads,
+				(u8 (*)[SO_SUGGEST_REPORT])predicted);
+		}
 	}
 	/* random bits for our next pad: opponents see them, so not so_random's */
 	r[RXB_NEXT_PAD_RNG_BITS] = so_entropy_byte();
@@ -680,7 +730,10 @@ void melee_wii_screen_mark(unsigned int n) __attribute__((weak));
 static u32 s_reentries; /* (reentered_b0, below) */
 /* The raw pad queue (HSD's PadLibData raw reads: size, -, index, count) */
 #define RAW_PADS_ADDR 0x804C1F78u
+void melee_wii_pacing_start(void) __attribute__((weak));
+void melee_wii_pacing_finish(u32* out) __attribute__((weak));
 static u32 s_lag_skips, s_lag_run;
+static u32 s_input_waits, s_sync_waits;
 /* (the diagnostics' record of a game, so_gamelog.c) */
 static u8 s_game_delay;
 static SoNpStats s_game_np;
@@ -733,6 +786,33 @@ static void log_game(void)
 			(unsigned)x.game.slow_polls, (unsigned)x.game.max_gap_us, (unsigned)x.game.max_answer_us,
 			(unsigned)x.game.slow_answers, (unsigned)x.game.max_lock_us, (unsigned)s_lag_skips);
 	}
+	if (melee_wii_pacing_finish) {
+		u32 p[17] = {0};
+		melee_wii_pacing_finish(p);
+		unsigned logged = 0;
+		const FrameSample *m;
+		while (melee_frame_miss && (m = melee_frame_miss(logged)) != NULL) {
+			unsigned t[FB_PHASES];
+			for (unsigned j = 0; j < FB_PHASES; j++)
+				t[j] = (unsigned)((u64)m->ticks[j] * 4 / 243);
+			so_log("VI miss %u frame %u wait %u us save %u load %u pad %u lock %u HUD %u retrace %u other %u",
+				(unsigned)m->interval, (unsigned)m->frame, (unsigned)m->wait,
+				t[FB_SAVE], t[FB_LOAD], t[FB_PAD], t[FB_LOCK], t[FB_HUD], t[FB_RETRACE], t[FB_OTHER]);
+			logged++;
+		}
+		if (logged < p[9])
+			so_log("VI miss detail limit: %u additional intervals", (unsigned)p[9] - logged);
+		so_log("VI: %u intervals, %u mHz, %u over 20ms, %u without submit, %u multi, longest empty run %u",
+			(unsigned)p[6], (unsigned)p[7], (unsigned)p[8], (unsigned)p[9], (unsigned)p[10], (unsigned)p[11]);
+		so_log("frame waits: %u remote input, %u clock sync, %u pad queue",
+			(unsigned)s_input_waits, (unsigned)s_sync_waits, (unsigned)s_lag_skips);
+		if (p[6] > 120)
+			so_log("VI after 120: %u mHz, %u without submit, %u under 13ms, %u over 20ms; startup %u empty, %u short",
+				(unsigned)p[12], (unsigned)(p[9]-p[13]), (unsigned)p[15], (unsigned)p[16], (unsigned)p[13], (unsigned)p[14]);
+		so_log("cadence: %u framebuffer submits, %u gaps >20ms, max %u us; %u audio IRQs, %u gaps >7ms, max %u us",
+			(unsigned)p[0], (unsigned)p[1], (unsigned)((u64)p[2] * 4 / 243),
+			(unsigned)p[3], (unsigned)p[4], (unsigned)((u64)p[5] * 4 / 243));
+	}
 	so_log("game over: %u frames in %u ms (%u at 59.94 fps); waited %u frames (%u frames waited, longest %u), ping %u us",
 		(unsigned)x.game.frames, (unsigned)(us / 1000), (unsigned)expected, (unsigned)x.game.skips,
 		(unsigned)x.game.held, (unsigned)x.game.longest, (unsigned)so_np_take_avg_ping_us());
@@ -741,6 +821,12 @@ static void log_game(void)
 		(unsigned)x.game.slow_answers, (unsigned)x.game.max_lock_us);
 	so_log("game traffic: pads waited up to %u us for the network thread; %u replay transfers",
 		(unsigned)so_client_take_pad_latency_us(), (unsigned)x.game.replay_writes);
+	{
+		u32 hold, hold_send, hold_step;
+		so_client_take_hold_us(&hold, &hold_send, &hold_step);
+		so_log("game traffic: the network thread held the lock up to %u us (sending pads %u us, the connection's step %u us)",
+			(unsigned)hold, (unsigned)hold_send, (unsigned)hold_step);
+	}
 	if (s_reentries)
 		so_log("game: Slippi's input code entered again %u times (inner calls skipped)", (unsigned)s_reentries);
 	if (s_lag_skips)
@@ -818,7 +904,7 @@ static void on_online_inputs(const u8 *p)
 	s32 log_head = frame, log_offset = 0;
 	u32 log_ping = 0;
 
-	u64 t_in = so_time_us(), t_lock;
+	u64 t_in = so_time_us(), t_lock, t_lock_start;
 	x.stats.b0_polls++;
 	if (x.game.last_poll_us && frame > 1) {
 		u32 gap = (u32)(t_in - x.game.last_poll_us);
@@ -842,11 +928,22 @@ static void on_online_inputs(const u8 *p)
 		so_client_lock();
 		so_np_start_game();
 		so_client_unlock();
+		so_suggest_start(so_suggest_configured(), so_np_remote_count());
+		{
+			char key[48];
+			so_ygr_game_key(x.yg_rng, x.yg_stage, key, sizeof(key));
+			so_ygws_ranked_game_start(key);
+			if (so_ygws_ranked_status(NULL, 0, NULL))
+				x.yg_in_set = 1;
+		}
 		MARK(52);
 		so_rollback_start_game();
 		MARK(53);
 		s_reentries = 0;
 		s_lag_skips = s_lag_run = 0;
+		s_input_waits = s_sync_waits = 0;
+		if (melee_wii_pacing_start)
+			melee_wii_pacing_start();
 		s_again_frame = 0;
 		/* (online play is rollback only: a game without savestates ends) */
 		x.no_savestates = so_rollback_enabled() && !so_rollback_active();
@@ -881,9 +978,13 @@ static void on_online_inputs(const u8 *p)
 		}
 	}
 	x.last_frame = frame;
+	PHASE(FB_LOCK, frame, 0);
 
+	/* Exclude setup and the previous game's report from lock contention. */
+	t_lock_start = so_time_us();
 	so_client_lock();
-	t_lock = so_time_us() - t_in;
+	t_lock = so_time_us() - t_lock_start;
+	PHASE(FB_PAD, frame, 0);
 	if (t_lock > x.game.max_lock_us)
 		x.game.max_lock_us = (u32)t_lock;
 	/* L+R+A+Start in Party: we leave, which the others take as a drop */
@@ -970,6 +1071,9 @@ static void on_online_inputs(const u8 *p)
 		r[0] = RESP_SKIP;
 		x.stats.b0_skips++;
 		x.game.skips++;
+		PHASE(FB_PAD, frame, why == SO_GAMELOG_WAIT_INPUTS ? 1 : why == SO_GAMELOG_WAIT_SYNC ? 2 : 4);
+		s_input_waits += why == SO_GAMELOG_WAIT_INPUTS;
+		s_sync_waits += why == SO_GAMELOG_WAIT_SYNC;
 		if (x.game.run++ == 0) {
 			x.game.held++;
 			x.game.wait_since_us = now;
@@ -1035,6 +1139,8 @@ static void on_online_inputs(const u8 *p)
 			if (ping)
 				melee_wii_ping_text((int)((ping + 500) / 1000));
 		}
+		if (melee_wii_hud_net != NULL && so_rollback_active())
+			melee_wii_hud_net(frame, so_np_max_ping_us(), so_client_config()->delay, so_rollback_loads(), x.game.skips);
 		x.stats.b0_frames++;
 		x.game.frames++;
 		if (x.game.run && x.game.waits_logged < 8) {
@@ -1179,11 +1285,31 @@ static u32 build_game(int remotes, u8 *alt_out)
 	u32 rng;
 	int i, j, teams = x.mode == SO_MODE_TEAMS;
 
+	SoSelections ow[SO_REMOTE_MAX + 1];
+
 	selections_by_port(by_port, remotes);
 	picker = stage_picker(by_port, remotes);
 	if (picker) {
 		stage = picker->stage_id;
 		alt = picker->alt_stage_mode;
+	}
+	/* Ranked's GameSetup picks win over the menu's (Melee Unlocked applies
+	 * them the same way: the n-th entry to the n-th port) */
+	for (i = 0; i < x.ow_count && i <= remotes; i++) {
+		if (!by_port[i])
+			continue;
+		ow[i] = *by_port[i];
+		ow[i].character_id = x.ow_char[i];
+		ow[i].character_color = x.ow_color[i];
+		ow[i].stage_id = x.ow_stage;
+		by_port[i] = &ow[i];
+	}
+	if (x.ow_count) {
+		static u16 logged = 0xFFFF;
+		stage = x.ow_stage;
+		if (logged != stage)
+			so_log("exi: GameSetup's picks: stage %u", (unsigned)stage);
+		logged = stage;
 	}
 	rng = so_np_is_decider() ? lps->rng_offset : so_np_remote_selections(0)->rng_offset;
 
@@ -1242,6 +1368,8 @@ static u32 build_game(int remotes, u8 *alt_out)
 			melee_wii_costumes_match(0xFF, 0);	/* (no slot of ours: nobody's) */
 	}
 	*alt_out = alt;
+	x.yg_rng = rng;
+	x.yg_stage = stage;
 	return rng;
 }
 
@@ -1254,6 +1382,19 @@ static void on_get_match_state(void)
 	u32 rng = 0;
 	int remotes = 0, built = 0, i;
 	char error[128];
+
+	/* YouGame Ranked: a set with its final (or a room that ended it) breaks the
+	 * pair, its score in the error box (yougame_ranked.h Set::over) */
+	if (x.yg_in_set && !x.yg_set_over && !x.forced_error[0]) {
+		char score[48];
+		int over = 0;
+		if (so_ygws_ranked_status(score, sizeof(score), &over) && over) {
+			so_log("exi: YouGame Ranked: %s", score);
+			x.yg_set_over = 1;
+			cleanup();
+			strlcpy(x.forced_error, score, sizeof(x.forced_error));
+		}
+	}
 
 	for (;;) {
 		r = answer(MSRB_SIZE);
@@ -1319,6 +1460,14 @@ static void on_get_match_state(void)
 				so_np_send_chat(SO_CHAT_DISABLED);
 				chat_id = 0;
 			}
+			if (!chat_id && so_client_config()->chat) {
+				/* a Melee Unlocked player's typed line, in Slippi's chat box */
+				SoMuChat line;
+				if (so_np_take_mu_chat(&line, &from)) {
+					so_text_set_mu_line(line.text);
+					chat_id = SO_CHAT_MU_LINE;
+				}
+			}
 			/* the sender's port (with several opponents, theirs) */
 			chat_player = remotes == 1 ? x.remote_idx : from;
 		} else {
@@ -1381,8 +1530,18 @@ static void on_get_match_state(void)
 		so_game_string(user->display_name, 15, r + 0x00F);
 	if (m) {
 		char opponents[64] = "";
+		for (i = 0; i < 4; i++)
+			s_badge[i] = i < m->player_count ? (u8)so_mu_badge(m->players[i].connect_code) : 0;
 		for (i = 0; i < 4 && i < m->player_count; i++) {
-			so_game_string(m->players[i].display_name, 15, r + 0x02E + i * 31);
+			/* the developers' DEV tag (Melee Unlocked's h_player_badge): by the
+			 * connect code matchmaking named, never a display name */
+			if (s_badge[i]) {
+				char tagged[48];
+				so_snprintf(tagged, sizeof(tagged), "%s %s", s_badge[i] == 4 ? "GOAT" : "DEV", m->players[i].display_name);
+				so_game_string(tagged, 15, r + 0x02E + i * 31);
+			} else {
+				so_game_string(m->players[i].display_name, 15, r + 0x02E + i * 31);
+			}
 			so_game_connect_code(m->players[i].connect_code, r + 0x0C9 + i * 10);
 			strlcpy((char *)r + 0x0F1 + i * 29, m->players[i].uid, 29);
 		}
@@ -1503,6 +1662,12 @@ static void on_online_status(void)
 	if (so_client_state() == SO_CLIENT_OFF)
 		return;	/* not logged in: the online modes stay locked */
 	r[0] = 1;
+	if (so_client_provider() == SO_PROVIDER_YOUGAME) {
+		/* YouGame's searches (Z on Online Play switches): its own
+		 * players, not this Slippi account's name and code */
+		so_game_string("YouGame Online", 15, r + 0x01);
+		return;
+	}
 	so_game_string(user->display_name, 15, r + 0x01);
 	so_game_connect_code(user->connect_code, r + 0x20);
 }
@@ -1885,18 +2050,24 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	x.file_pending = 0;
 	switch (cmd) {
 	case CMD_ONLINE_INPUTS:
-		if (!reentered_b0(request, prev_cmd, prev_read, prev_answer))
+		if (!reentered_b0(request, prev_cmd, prev_read, prev_answer)) {
 			on_online_inputs(request);
+			PHASE(FB_OTHER, 0, 0);
+		}
 		break;
 	case CMD_CAPTURE_SAVESTATE:
 		if (so_rollback_enabled()) {
+			PHASE(FB_SAVE, 0, 0);
 			so_savestate_capture((s32)so_get_u32(request + 1));
+			PHASE(FB_OTHER, 0, 0);
 			break;
 		}
 		/* fall through: lockstep never predicts, so these should never come */
 	case CMD_LOAD_SAVESTATE:
 		if (cmd == CMD_LOAD_SAVESTATE && so_rollback_enabled()) {
+			PHASE(FB_LOAD, 0, 0);
 			so_savestate_load((s32)so_get_u32(request + 1), request + 5);
+			PHASE(FB_OTHER, 0, 0);
 			break;
 		}
 		if (x.stats.savestate_requests++ < 4)
@@ -1926,8 +2097,41 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	case CMD_FETCH_CODE_SUGGESTION:
 		on_code_suggestion(request);
 		break;
-	case CMD_GP_FETCH_STEP:
-		answer(6);	/* not found (Ranked only) */
+	case CMD_GP_FETCH_STEP: {
+		/* Ranked's GameSetup (striking, counterpicks): the opponent's step, as
+		 * Melee Unlocked and Slippi Dolphin answer it: found, 0, character,
+		 * colour, the two stage bytes; all 0 while it has not come */
+		u8 *r = answer(6);
+		SoGamePrepStep s;
+		if (r != NULL && client_up()) {
+			so_client_lock();
+			if (so_np_game_prep_results(request[1], &s) == 0) {
+				r[0] = 1;
+				r[1] = 0;
+				r[2] = s.char_selection;
+				r[3] = s.char_color_selection;
+				r[4] = s.stage_selections[0];
+				r[5] = s.stage_selections[1];
+			}
+			so_client_unlock();
+		}
+		break;
+	}
+	case CMD_GP_COMPLETE_STEP:
+		/* this player's GameSetup step, to the opponent; YouGame Ranked keeps
+		 * the set's pair for it (Melee Unlocked's ranked_game_setup) */
+		if (client_up()) {
+			SoGamePrepStep s;
+			s.step_idx = request[1];
+			s.char_selection = request[2];
+			s.char_color_selection = request[3];
+			s.stage_selections[0] = request[4];
+			s.stage_selections[1] = request[5];
+			so_client_lock();
+			so_np_send_game_prep_step(&s);
+			so_client_unlock();
+			so_ygws_ranked_game_setup();
+		}
 		break;
 	case CMD_GET_PLAYER_SETTINGS:
 		on_player_settings();
@@ -2069,15 +2273,59 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		answer(16)[1] = 1;	/* hidden, fetched, unranked */
 		break;
 	case CMD_REPORT_GAME:
+		if (x.yg_in_set) {
+			/* ReportGameQuery (slippi_online.cpp handle_report_game): mode, frames,
+			 * game, tiebreak, winnerIdx, end method, LRAS, timer, players[4] of 9
+			 * bytes, then the game info block */
+			const u8 *p = request + 1, *info = p + 20 + 4 * 9;
+			SoYgrGame g;
+			so_ygr_game_outcome(&g, p[14], (s8)p[15], (s8)p[13]);
+			g.stage = so_get_u16(info + 0xE);
+			g.chars[0] = info[0x60];
+			g.chars[1] = info[0x60 + 0x24];
+			g.frames = (long)so_get_u32(p + 1);
+			so_ygws_ranked_game_end(&g);
+		}
 		log_game();	/* the game is over */
+		so_suggest_log();
+		if (so_suggest_sending()) {
+			SoNpStats st;
+			so_np_stats(&st);
+			so_log("suggest: this Wii sent %u early inputs (Melee Unlocked's) and %u mid inputs (3.7.0's) this game",
+				(unsigned)st.early_sent, (unsigned)st.suggestions_sent);
+		}
+		so_suggest_end();
+		so_logsend_trigger("online game over");	/* ping, delay and rollbacks of the game, for lag reports */
+		break;
+	case CMD_REPORT_SET_COMPLETE:
+		/* YouGame Ranked: the codeset's own end of the set (C2), as Melee
+		 * Unlocked's ranked_set_complete: never a winner by itself */
+		so_ygws_ranked_complete(request[1]);
+		break;
+	case CMD_REPORT_MATCH_STATUS_UPDATE:
+		/* status 40: this player left the set (Melee Unlocked's ranked_match_status) */
+		if (request[1] == 40)
+			so_ygws_ranked_quit();
 		break;
 	case CMD_OPEN_LOGIN:
 	case CMD_LOGOUT:
 	case CMD_UPDATE:
-	case CMD_OVERWRITE_SELECTIONS:
-	case CMD_GP_COMPLETE_STEP:
-	case CMD_REPORT_SET_COMPLETE:
-	case CMD_REPORT_MATCH_STATUS_UPDATE:
+		break;
+	case CMD_OVERWRITE_SELECTIONS: {
+		const u8 *p = request + 1;
+		int i;
+		x.ow_count = 0;
+		x.ow_stage = so_get_u16(p);
+		for (i = 0; i < 4; i++) {
+			const u8 *c = p + 2 + i * 3;
+			if (!c[0])
+				continue;
+			x.ow_char[x.ow_count] = c[1];
+			x.ow_color[x.ow_count] = c[2];
+			x.ow_count++;
+		}
+		break;
+	}
 	case CMD_PLAY_MUSIC:
 	case CMD_STOP_MUSIC:
 	case CMD_CHANGE_MUSIC_VOLUME:

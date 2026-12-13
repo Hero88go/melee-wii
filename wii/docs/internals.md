@@ -76,7 +76,7 @@ music matches exactly).
 
 ## Crashes and stalls
 
-- **A crash** (`stall.c`) is written to `/apps/melee/logs/log.txt`, on the drive Melee was
+- **A crash** (`stall.c`) is written to `/apps/melee-unlocked/logs/log.txt`, on the drive Melee was
   started from, and shown on the screen: the exception, where, the registers, the code around it,
   the calls, the hardware's state.
 - **A stall** (no new frame for 5 s) is logged once: what the game's main thread waits in, its
@@ -88,7 +88,7 @@ music matches exactly).
 Dolphin runs the DOL with an SD card image or folder. Its Wii sockets are the PC's: Slippi
 Launcher on the same PC can mirror `127.0.0.1`.
 
-Files in `sd:/apps/melee/` that tests look for (on the SD card only, whichever drive Melee was
+Files in `sd:/apps/melee-unlocked/` that tests look for (on the SD card only, whichever drive Melee was
 started from):
 
 | File | |

@@ -42,7 +42,7 @@
  * game uses all of it (half a megabyte less, and the character select
  * screen's files no longer fit).
  *
- * sd:/apps/melee/nofused turns it off. sd:/apps/melee/fusedcount (tests,
+ * sd:/apps/melee-unlocked/nofused turns it off. sd:/apps/melee-unlocked/fusedcount (tests,
  * in Dolphin with a MEM1 over 24 MiB) also runs the original instruction at
  * each site and counts where the two results differ, logged after each game
  * (melee_wii_fused_report). */
@@ -743,11 +743,11 @@ void melee_wii_fused_install(void)
 {
     u32 dead, island = 0, arena1 = 0, high = 0, lo, hi, island_next;
     int sites[4] = { 0 }, left = 0;
-    if (wl_platform_fs_exists("sd:/apps/melee/nofused")) {
+    if (wl_platform_fs_exists("sd:/apps/melee-unlocked/nofused")) {
         WL_LOG_I("melee", "fused: off (nofused)");
         return;
     }
-    s_counting = wl_platform_fs_exists("sd:/apps/melee/fusedcount");
+    s_counting = wl_platform_fs_exists("sd:/apps/melee-unlocked/fusedcount");
     s_span_count = 0;
     if (s_counting) {
         /* tests in Dolphin, whose MEM1 can be made bigger than the Wii's:

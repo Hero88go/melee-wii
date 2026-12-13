@@ -127,7 +127,11 @@ void wl_platform_log_init(const char *sd_dir) {
         return;
     }
     LWP_MutexInit(&g_write_mutex, false);
-    LWP_CreateThread(&g_thread, writer_main, NULL, g_stack, sizeof g_stack, 20);
+    // 120 (20 until 1.2.31): above the online threads (110), which on Wi-Fi poll their sockets; at 20 the
+    // writer could sit behind them holding the card's lock and the log's, and the game's file reads and the
+    // freeze watcher's report waited for it: a real Wii froze silently as matches started (a tester 12-11).
+    // It sleeps a second between writes of a few KB, below the game's thread (124).
+    LWP_CreateThread(&g_thread, writer_main, NULL, g_stack, sizeof g_stack, 120);
 }
 
 void wl_platform_log_shutdown(void) {

@@ -18,10 +18,34 @@ const char* update_error(void);
 /* Before the game starts: waits up to `ms` for the check to finish, so it
  * is not bringing the network up when the online client does */
 void update_wait(int ms);
+/* The start's network (the check brings it up): 0 not asked, 1 coming up, 2 up, -1 failed */
+int update_net_state(void);
+/* The launcher's thread, before update_check_start: notes the last run's crash report (sent by the check) */
+void update_note_last_crash(void);
+/* The launcher's thread, each frame: notes a sent report in logs/sent.txt */
+void update_commit_sent(void);
 
 /* Downloads the release, checks it, and writes its files over this card's
  * (the player's settings, saves and account are not in it). Returns 0, or
  * < 0 with `error` set. */
 int update_install(void (*progress)(const char* what, int done, int total), char* error, int error_size);
+
+/* Other versions (owner 12-11): wize's original port and every earlier release, from this site's
+ * releases/versions.json. One of them started in place of this program, this launcher staying
+ * installed (the next start from the Homebrew Channel is this one again). */
+#define UPDATE_VERSIONS_MAX 64
+typedef struct UpdateVersion {
+    char version[24];
+    char label[64];
+    char note[120];
+    char url[200];
+    unsigned char sha256[32];
+    int have_sha;
+} UpdateVersion;
+/* The list (the network up): the count, `*out` set; < 0 with `error` */
+int update_versions_fetch(const UpdateVersion** out, char* error, int error_size);
+/* Downloads that release, checks its SHA-256, and starts its boot.dol: returns only when it can't (< 0) */
+int update_run_version(const UpdateVersion* v, void (*progress)(const char* what, int done, int total), char* error,
+                       int error_size);
 
 #endif

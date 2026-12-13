@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+	<name>Melee Unlocked</name>
+	<coder>wize-logic, seiiimy, Hero88go</coder>
+	<version>1.1.1</version>
+	<release_date></release_date>
+	<short_description>Super Smash Bros. Melee, native, with YouGame and Slippi Online</short_description>
+	<long_description>The decompiled Super Smash Bros. Melee (NTSC 1.02) running natively on the Wii, from your own disc image on the SD card or a USB drive. With YouGame Online (Ranked, Unranked and Direct, with Melee Unlocked players on PC) and Slippi Online (Direct and Unranked) over Wi-Fi or a USB LAN adapter, replays, Slippi Launcher's console mirroring, Slippi's offline codes and your own cheats.
+
+Unofficial and open source. Not affiliated with or endorsed by Nintendo or Project Slippi. Needs your own NTSC 1.02 Melee disc image.</long_description>
+	<no_ios_reload/>
+	<ahb_access/>
+</app>

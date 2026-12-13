@@ -4,7 +4,7 @@
  * plays one by loading its executable over the game's
  * (melee_wii_image_load_dol, main.c) and its files from its image.
  *
- * Where they are looked for: /games, /apps/melee and the root of the SD card
+ * Where they are looked for: /games, /apps/melee-unlocked and the root of the SD card
  * and of a USB drive (when one is mounted), files ending in .iso or .gcm. Only
  * each image's header and its executable's are read. */
 
@@ -18,7 +18,7 @@
 
 #include <wl/platform/platform.h>
 
-static const char* const DIRS[] = { "sd:/games", "sd:/apps/melee", "sd:/", "usb:/games", "usb:/apps/melee", "usb:/" };
+static const char* const DIRS[] = { "sd:/games", "sd:/apps/melee-unlocked", "sd:/", "usb:/games", "usb:/apps/melee-unlocked", "usb:/" };
 
 /* The 1.02 executable's header (Start.dol: its sections' offsets,
  * addresses and sizes) and the disc's name: a mod changes one or the other

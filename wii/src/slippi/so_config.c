@@ -12,6 +12,11 @@ void so_config_defaults(SoConfig *config)
 	memset(config, 0, sizeof(*config));
 	strlcpy(config->user_path, SO_USER_PATH, sizeof(config->user_path));
 	strlcpy(config->mm_host, SO_MM_HOST_DEFAULT, sizeof(config->mm_host));
+	strlcpy(config->yg_site, "https://yougame.co", sizeof(config->yg_site));
+	strlcpy(config->yg_slug, "melee-unlocked", sizeof(config->yg_slug));
+	strlcpy(config->yg_version, "melee-wii", sizeof(config->yg_version));
+	strlcpy(config->yg_system, "linux-x64", sizeof(config->yg_system));
+
 	config->mm_port = SO_MM_PORT_DEFAULT;
 	strlcpy(config->mm_path, SO_MM_PATH_DEFAULT, sizeof(config->mm_path));
 	config->mm_tls = 1;
@@ -40,7 +45,7 @@ void so_config_apply_link(SoConfig *config, int detected)
 	config->wifi = link == SO_CONNECTION_WIFI;
 	/* The input delay goes with the connection and the opponent's ping,
 	 * unless it is manual (so_client_match_delay):
-	 * until there is an opponent, the least it can be */
+	 * until there is a measured round trip, use two frames */
 	config->delay = config->delay_override ? config->delay_override : so_config_auto_delay(config->wifi, 0);
 	if (config->net_io == SO_NET_IO_AUTO)
 		config->net_io = config->wifi ? SO_NET_IO_POLL : SO_NET_IO_THREADS;
@@ -50,10 +55,11 @@ void so_config_apply_link(SoConfig *config, int detected)
 		config->ack_delay_us = config->wifi ? SO_WIFI_ACK_DELAY_US : 0;
 }
 
+/* Keep Auto fixed for the match. Unknown RTT and wireless links use two
+ * frames. Early input predictions are never required for this choice. */
 u8 so_config_auto_delay(int wifi, u32 ping_ms)
 {
-	u8 delay = ping_ms <= 50 ? 2 : ping_ms <= 100 ? 3 : 4;
-	return wifi ? delay + 1 : delay;
+	return !wifi && ping_ms > 0 && ping_ms <= 20 ? 1 : 2;
 }
 
 /* One of `names` (index = value); "auto" is 0 in every list. */
@@ -97,6 +103,31 @@ static int apply(SoConfig *c, const char *key, const char *value)
 		return copy_value(c->user_path, sizeof(c->user_path), value);
 	if (!strcmp(key, "mm_host"))
 		return copy_value(c->mm_host, sizeof(c->mm_host), value);
+	if (!strcmp(key, "online_provider")) {
+		if (!strcmp(value, "yougame"))
+			c->provider = 1;
+		else if (!strcmp(value, "slippi"))
+			c->provider = 0;
+		else
+			return -1;
+		return 0;
+	}
+	if (!strcmp(key, "yougame_site"))
+		return copy_value(c->yg_site, sizeof(c->yg_site), value);
+	if (!strcmp(key, "yougame_slug"))
+		return copy_value(c->yg_slug, sizeof(c->yg_slug), value);
+	if (!strcmp(key, "yougame_build"))
+		return copy_value(c->yg_build_path, sizeof(c->yg_build_path), value);
+	if (!strcmp(key, "yougame_system"))
+		return copy_value(c->yg_system, sizeof(c->yg_system), value);
+	if (!strcmp(key, "yougame_compat"))
+		return copy_value(c->yg_compat, sizeof(c->yg_compat), value);
+	if (!strcmp(key, "yougame_guest")) {
+		c->yg_guest = value[0] == '1';
+		return 0;
+	}
+	if (!strcmp(key, "yougame_build_sha"))
+		return copy_value(c->yg_build_sha, sizeof(c->yg_build_sha), value);
 	if (!strcmp(key, "mm_path"))
 		return copy_value(c->mm_path, sizeof(c->mm_path), value);
 	if (!strcmp(key, "app_version"))

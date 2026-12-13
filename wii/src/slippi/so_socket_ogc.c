@@ -472,12 +472,58 @@ int so_socket_send(u32 addr, u16 port, const void* data, u32 len)
     return so_socket_sendv(addr, port, &slice, 1);
 }
 
+static SoRelaySend volatile s_relay;
+
+void so_socket_set_relay(SoRelaySend fn)
+{
+    s_relay = fn;
+}
+
 int so_socket_sendv(u32 addr, u16 port, const SoSlice* slices, int count)
 {
+    SoRelaySend relay = s_relay;
+    if (relay != NULL && (addr & 0xFFFF0000u) == SO_RELAY_NET) {
+        static u8 buf[SO_DATAGRAM_MAX];
+        u32 len = 0;
+        int i;
+        for (i = 0; i < count; i++) {
+            if (len + slices[i].len > sizeof(buf)) {
+                return -1;
+            }
+            memcpy(buf + len, slices[i].data, slices[i].len);
+            len += slices[i].len;
+        }
+        relay(addr, port, buf, len);
+        return (int) len;
+    }
     if (!so_socket_is_open()) {
         return -1;
     }
     return queue(0, addr, port, slices, count);
+}
+
+void so_socket_inject(u32 addr, u16 port, const void* data, u32 len)
+{
+    if (len > SO_DATAGRAM_MAX) {
+        return;
+    }
+    so_mutex_lock(&s_rx_lock);
+    if (s_rx_head - s_rx_tail >= RX_SLOTS) {
+        s_stats.receive_dropped++;
+    } else {
+        RxSlot* slot = &s_rx[s_rx_head % RX_SLOTS];
+        slot->addr = addr;
+        slot->port = port;
+        slot->len = (u16) len;
+        slot->arrived_us = so_time_us();
+        memcpy(slot->data, data, len);
+        s_rx_head++;
+        s_stats.received++;
+    }
+    so_mutex_unlock(&s_rx_lock);
+    if (s_wake != NULL) {
+        so_event_signal(s_wake);
+    }
 }
 
 int so_socket_send_aux(u32 addr, u16 port, const void* data, u32 len)

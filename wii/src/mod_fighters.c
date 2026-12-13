@@ -323,8 +323,11 @@ static void windows(void)
     }
 }
 
+void melee_wii_hud_css(void); /* hud.c: the egg's faces */
+
 void melee_wii_css_preload(void)
 {
+    melee_wii_hud_css();
     windows();
     if (s_again != 0) {
         u8* asked = lbDvd_GetPreloadCacheScene();

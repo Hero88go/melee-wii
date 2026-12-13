@@ -6,6 +6,7 @@
 #include "input.h"
 
 #include <gccore.h>
+#include <stdio.h>
 #include <unistd.h>
 #include <wiiuse/wpad.h>
 
@@ -133,8 +134,43 @@ u32 input_held(void)
     return s_held_prev;
 }
 
+/* Tests only: sd:/apps/melee-unlocked/test_launcher_keys.txt, lines "<poll> <keys>"
+ * (keys: the IN_ bits, decimal), each pressed at that poll of input_poll: the
+ * launcher's menus driven in Dolphin the way a player drives them */
+static u32 test_keys(void)
+{
+    static int loaded, count;
+    static u32 at[64], keys[64];
+    static u32 polls;
+    u32 out = 0;
+    if (!loaded) {
+        FILE* f = fopen("sd:/apps/melee-unlocked/test_launcher_keys.txt", "r");
+        char line[64];
+        loaded = 1;
+        while (f != NULL && count < 64 && fgets(line, sizeof(line), f) != NULL) {
+            unsigned a, k;
+            if (sscanf(line, "%u %u", &a, &k) == 2) {
+                at[count] = a;
+                keys[count] = k;
+                count++;
+            }
+        }
+        if (f != NULL) {
+            fclose(f);
+        }
+    }
+    polls++;
+    for (int i = 0; i < count; i++) {
+        if (at[i] == polls) {
+            out |= keys[i];
+        }
+    }
+    return out;
+}
+
 u32 input_poll(void)
 {
+    u32 test = test_keys();
     u32 held = held_now();
     u32 pressed = held & ~s_held_prev;
     u32 dirs = held & (IN_UP | IN_DOWN | IN_LEFT | IN_RIGHT);
@@ -147,5 +183,5 @@ u32 input_poll(void)
         s_repeat = 0;
     }
     s_held_prev = held;
-    return pressed;
+    return pressed | test;
 }

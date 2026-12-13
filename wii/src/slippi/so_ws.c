@@ -71,7 +71,13 @@ static const char *header(const char *head, const char *name, char *out, int siz
 int so_ws_open(SoWs *ws, SoTls *tls, const char *host, const char *path, u32 timeout_ms)
 {
 	u8 key_raw[16], digest[20];
-	char key[25], expect[29], got[64], request[384];
+	char key[25], expect[29], got[64];
+	/* the request is made in this socket's receive buffer, unused until the
+	 * answer comes: the path carries the site's ticket, URL-encoded, well over
+	 * 1 KB from the real site (Slippi's and YouGame's sockets open on two
+	 * threads at once in Both Unranked: nothing shared) */
+	char *request = (char *)ws->rx;
+	const u32 request_size = sizeof(ws->rx);
 	char *head = (char *)ws->rx;
 	u32 deadline = so_time_ms() + timeout_ms;
 	int len;
@@ -84,11 +90,15 @@ int so_ws_open(SoWs *ws, SoTls *tls, const char *host, const char *path, u32 tim
 	ws->closed = 0;
 	so_entropy_bytes(key_raw, sizeof(key_raw));
 	so_base64(key_raw, sizeof(key_raw), key);
-	len = so_snprintf(request, sizeof(request),
+	len = so_snprintf(request, (int)request_size,
 		"GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
 		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n",
 		path, host, key);
-	if (len >= (int)sizeof(request) - 1 || so_tls_write(tls, request, (u32)len) < 0)
+	if (len >= (int)request_size - 1) {
+		so_log("ws: the request does not fit (%d bytes)", len);
+		return -1;
+	}
+	if (so_tls_write(tls, request, (u32)len) < 0)
 		return -1;
 
 	/* the answer's head, up to the empty line */

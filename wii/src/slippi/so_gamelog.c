@@ -8,7 +8,7 @@
  * pad packet of an opponent's; nothing is written and nothing is logged
  * then, so that the record changes nothing of what it measures (the SD card
  * and the network share IOS). At the game's end a thread writes them to
- * sd:/apps/melee/logs/diag/game-<date>T<time>.bin and logs their summary.
+ * sd:/apps/melee-unlocked/logs/diag/game-<date>T<time>.bin and logs their summary.
  * wii/tools/gamelog.py reads the file.
  *
  * The file (big-endian): "MWDIAG3\0"; the length of the text; the size of a

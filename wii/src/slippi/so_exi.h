@@ -21,6 +21,9 @@
 /* True when Melee runs Slippi's online codeset (so_client_online_game),
  * whose slot-B traffic needs no EXI interrupts. */
 int so_exi_online_mode(void);
+/* The DEV tag on a port in this online match: 1 the developer's, 2 Seimi's,
+ * 0 none; -1 outside an online match */
+int so_exi_player_badge(int slot);
 
 /* True for the commands so_exi handles (the rest is replay data). */
 int so_exi_is_online_command(u8 cmd);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the release zip of Melee for the Wii: the files to put on the SD card
+"""Makes the release zip of Melee Unlocked: the files to put on the SD card
 (or the USB drive the Homebrew Channel starts it from).
 
     cmake --build --preset wii                                   # build/wii/melee.dol
@@ -7,18 +7,18 @@
 
 The zip mirrors the drive (extract it onto its top):
 
-    apps/melee/                         the app (Homebrew Channel): boot.dol, meta.xml, icon.png
-    apps/melee/slippi/netplay.gct       Slippi's online code (as Slippi Dolphin runs it)
-    apps/melee/slippi/files/            Slippi's own menu files
-    apps/melee/slippi/patches/*.diff    Slippi's patches for Melee's menu files, applied on
+    apps/melee-unlocked/                         the app (Homebrew Channel): boot.dol, meta.xml, icon.png
+    apps/melee-unlocked/slippi/netplay.gct       Slippi's online code (as Slippi Dolphin runs it)
+    apps/melee-unlocked/slippi/files/            Slippi's own menu files
+    apps/melee-unlocked/slippi/patches/*.diff    Slippi's patches for Melee's menu files, applied on
                                         the Wii to the player's disc (the launcher,
                                         wii/src/launcher/files.c); nothing of Melee's is shipped
-    apps/melee/slippi/patches/manifest.txt
+    apps/melee-unlocked/slippi/patches/manifest.txt
                                         what each file must be (size, CRC-32): the patches
                                         carry no checksums of their own
-    apps/melee/codes/                   for the player's own Gecko codes (GALE01.gct)
-    Copy my Slippi account (Melee).bat  copies user.json from Slippi Launcher
-                                        (apps/melee/slippi/copy-account.ps1)
+    apps/melee-unlocked/codes/                   for the player's own Gecko codes (GALE01.gct)
+    Copy my Slippi account (Melee Unlocked).bat  copies a browser or Launcher login
+                                        (apps/melee-unlocked/slippi/copy-account.ps1)
 
 Slippi's files come from Project Slippi's GitHub (pinned in
 wii/tools/slippi_files.py). --iso is your own NTSC 1.02 disc: the manifest
@@ -41,43 +41,52 @@ import slippi_files  # noqa: E402
 
 REL = ROOT / 'wii/release'
 
-README = """Melee for the Wii {version}
+README = """Melee Unlocked {version}
 ========================
 
 Super Smash Bros. Melee (NTSC 1.02), decompiled and running natively on the
-Wii, with Slippi Online. Unofficial: NOT made by, affiliated with or endorsed by
-Nintendo or Project Slippi.
+Wii, with YouGame Online (Ranked, Unranked and Direct, with Melee Unlocked
+players on PC) and Slippi Online. Unofficial: NOT made by, affiliated with or
+endorsed by Nintendo, Project Slippi or YouGame.
+
+Step-by-step guide: https://melee-wii-yougame.pages.dev
 
 You need: a Wii with the Homebrew Channel, your own NTSC 1.02 Melee disc image
-(GALE01 revision 2, a plain .iso/.gcm), and for Slippi Online an internet
-connection set up in Wii Settings and a Slippi account (log in once with Slippi
-Launcher on your PC: https://slippi.gg).
+(GALE01 revision 2, a plain .iso/.gcm), an internet connection set up in Wii
+Settings, and an account for the service you choose. YouGame is free at
+https://yougame.co. Slippi needs no desktop launcher (step 6).
 
 1. Extract this zip onto the top of your Wii's SD card, so the card has
-   apps/melee/boot.dol (it adds apps/melee and these two files; nothing else
+   apps/melee-unlocked/boot.dol (it adds apps/melee-unlocked and these two files; nothing else
    is changed). A FAT32 USB drive works in place of the SD card: Melee keeps
    its settings, saves and Slippi account on the drive it was started from.
-2. Put your disc image on the SD card or a USB drive as /apps/melee/game.iso
+2. Put your disc image on the SD card or a USB drive as /apps/melee-unlocked/game.iso
    (or /games/melee.iso).
-3. For Slippi Online: double-click "Copy my Slippi account (Melee).bat" on
-   the drive you start Melee from (it copies your login from Slippi Launcher),
-   or copy user.json into /apps/melee/slippi on that drive by hand.
-4. Start "Melee for the Wii" from the Homebrew Channel and pick Melee or
-   Slippi Online. The first Slippi Online start makes Slippi's menus from your
-   disc (a minute).
+3. Start "Melee Unlocked" from the Homebrew Channel.
+4. YouGame: choose "YouGame account" in the launcher. A code shows on the TV:
+   on your phone or PC go to yougame.co/link, enter it and approve. The
+   launcher then shows the account it plays as.
+5. Choose "Online Play": YouGame's page (Ranked, Unranked...) opens; Z turns to
+   Slippi's. The first start makes Slippi's menus from your disc (a minute).
+6. Slippi only: open https://slippi.gg/online/enable in a browser, sign in
+   and download user.json. Keep this file private. Save it directly to
+   /apps/melee-unlocked/slippi/user.json on the SD card or USB drive before starting
+   Melee. On Windows, "Copy my Slippi account (Melee Unlocked).bat" also lets you
+   select your download or use Slippi Launcher. For a QR code, highlight
+   Online Play in the launcher and tap Left or Right.
 
 Melee is the game as your disc has it (in widescreen on a Wii set to 16:9);
 Slippi's offline codes are in Settings, each off until you turn it on. On the
-drive you start Melee from, Melee's saves go to /apps/melee/card (Slippi's to
-/apps/melee/cardslippi), replays to /apps/melee/slippi/replays, and your cheats
-(offline) are /apps/melee/codes/GALE01.gct.
+drive you start Melee from, Melee's saves go to /apps/melee-unlocked/card (Slippi's to
+/apps/melee-unlocked/cardslippi), replays to /apps/melee-unlocked/slippi/replays, and your cheats
+(offline) are /apps/melee-unlocked/codes/GALE01.gct.
 
 To return to the Homebrew Channel: in the launcher, choose Exit (or press HOME
 on a Wii Remote). During a game, hold HOME on a Wii Remote or its Classic
 Controller for a second, or press the console's RESET button.
 """
 
-NOTICE = """Melee for the Wii {version} - Slippi's files in this folder
+NOTICE = """Melee Unlocked {version} - Slippi's files in this folder
 
 netplay.gct, files/ and patches/*.diff are Project Slippi's, unchanged except
 that netplay.gct leaves out Slippi Dolphin's music hooks and "Normal Lag
@@ -117,7 +126,7 @@ def main():
     if not dol.is_file():
         sys.exit(f'{dol} is missing: build it first (cmake --build --preset wii)')
 
-    meta = (REL / 'apps/melee/meta.xml').read_text(encoding='utf-8')
+    meta = (REL / 'apps/melee-unlocked/meta.xml').read_text(encoding='utf-8')
     meta = re.sub(r'<version>[^<]*</version>', f'<version>{v}</version>', meta)
     meta = meta.replace('<release_date></release_date>',
                         f'<release_date>{datetime.date.today():%Y%m%d}000000</release_date>')
@@ -127,8 +136,8 @@ def main():
                              slippi_files.CACHE / 'GALE01r2-stable.ini', slippi_files.STABLE_RAW).decode('utf-8')
     gct, _, _ = slippi_files.build_gct(ini)
     disc = slippi_files.open_disc(args.iso)
-    slippi = 'apps/melee/slippi'
-    shipped, manifest = {}, [f'# Melee for the Wii {v}: what each file must be (kind, path in {slippi}/, size, CRC-32).',
+    slippi = 'apps/melee-unlocked/slippi'
+    shipped, manifest = {}, [f'# Melee Unlocked {v}: what each file must be (kind, path in {slippi}/, size, CRC-32).',
                              '# "patch": made on the Wii from the disc with patches/<name>.diff; "copy": shipped;',
                              '# "link": made with patches/<name>.diff from the disc files listed (one after the other).']
     manifest.append(f'copy netplay.gct {len(gct)} {zlib.crc32(gct):08x}')
@@ -156,19 +165,22 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f'melee-wii-v{v}.zip'
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr('apps/melee/boot.dol', dol.read_bytes())
-        z.writestr('apps/melee/meta.xml', meta)
-        z.writestr('apps/melee/icon.png', (REL / 'apps/melee/icon.png').read_bytes())
-        z.writestr('apps/melee/codes/README.txt', crlf(CODES))
+        z.writestr('apps/melee-unlocked/boot.dol', dol.read_bytes())
+        z.writestr('apps/melee-unlocked/meta.xml', meta)
+        z.writestr('apps/melee-unlocked/icon.png', (REL / 'apps/melee-unlocked/icon.png').read_bytes())
+        # the launcher's pictures (MU's mark, Bailey): read from the card, freed before the game (MEM2)
+        for art in sorted((REL / 'apps/melee-unlocked/art').glob('*.bin')):
+            z.writestr(f'apps/melee-unlocked/art/{art.name}', art.read_bytes())
+        z.writestr('apps/melee-unlocked/codes/README.txt', crlf(CODES))
         for path, data in shipped.items():
             z.writestr(path, data)
         for name in ('copy-account.ps1', 'PUT user.json HERE.txt'):
             z.writestr(f'{slippi}/{name}', crlf((REL / slippi / name).read_text(encoding='utf-8')))
         z.writestr(f'{slippi}/NOTICE.txt', crlf(NOTICE.format(version=v, stable=slippi_files.STABLE_RAW.split('/')[-3],
                                                                 release=slippi_files.RELEASE)))
-        bat = 'Copy my Slippi account (Melee).bat'
+        bat = 'Copy my Slippi account (Melee Unlocked).bat'
         z.writestr(bat, crlf((REL / bat).read_text(encoding='utf-8')))
-        z.writestr('Melee for the Wii README.txt', crlf(README.format(version=v)))
+        z.writestr('Melee Unlocked README.txt', crlf(README.format(version=v)))
     rev = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     print(f'{out} ({out.stat().st_size // 1024} KB)\n'
           f'  zip sha256 {hashlib.sha256(out.read_bytes()).hexdigest()}\n'

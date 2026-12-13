@@ -88,6 +88,14 @@ int so_socket_send_aux(u32 addr, u16 port, const void *data, u32 len);
 /* Tests: what is received is held this long first (added latency) */
 void so_socket_set_test_rx_delay_us(u32 us);
 void so_socket_set_test_rx_stall_us(u32 us);
+/* YouGame's room relay (so_ygws.c): a datagram to 10.255.x.x goes to the
+ * relay instead of IOS, and the relay's datagrams come in as if received.
+ * NULL turns it off. */
+#define SO_RELAY_NET 0x0AFF0000u
+#define SO_RELAY_PORT 7777
+typedef void (*SoRelaySend)(u32 addr, u16 port, const u8 *data, u32 len);
+void so_socket_set_relay(SoRelaySend fn);
+void so_socket_inject(u32 addr, u16 port, const void *data, u32 len);
 int so_socket_receive(u32 *addr, u16 *port, void *buf, u32 size, u64 *arrived_us);
 int so_socket_pending(void);
 /* Waits up to `timeout_us` for a datagram (needs a wake event); returns

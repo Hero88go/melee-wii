@@ -1,5 +1,5 @@
 /* The SDK's memory card, in slot A, kept on the SD card: one file per save in
- * sd:/apps/melee/card, in the GCI format (the card's 64-byte directory entry,
+ * sd:/apps/melee-unlocked/card, in the GCI format (the card's 64-byte directory entry,
  * then the file's blocks), named as Dolphin names them, so saves go between
  * the two either way. Slot B is empty.
  *

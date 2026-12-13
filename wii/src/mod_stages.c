@@ -6,7 +6,7 @@
  * another look: 20XX's files differ in more than textures (its own default
  * Battlefield has other collision bounds), and online both sides must play
  * the same stage. stage_check.c compares each with the original, once: the
- * verdicts are kept in sd:/apps/melee/20xx-stages.txt, by each file's place
+ * verdicts are kept in sd:/apps/melee-unlocked/20xx-stages.txt, by each file's place
  * and size in the image (delete it to have them made again).
  *
  * 20XX gives some looks their own songs, by numbers the game doesn't have, in
@@ -484,8 +484,13 @@ static u32 shown(const Costume* costume)
     if (set == 0 || set > COSTUME_SETS || !costume->set[set - 1].ok) {
         return 0;
     }
-    if (s_match && strncmp(costume->name, s_mine[0], 6) != 0 && strncmp(costume->name, s_mine[1], 6) != 0) {
-        return 0; /* another player's, in an online match */
+    if (s_match) {
+        /* A real Wii froze loading a 20XX Falcon and crashed on Falcon Kick.
+         * Keep all Falcon variants stock online until the unsafe files are identified. */
+        if (strncmp(costume->name, "PlCa", 4) == 0 ||
+            (strncmp(costume->name, s_mine[0], 6) != 0 && strncmp(costume->name, s_mine[1], 6) != 0)) {
+            return 0;
+        }
     }
     return set;
 }

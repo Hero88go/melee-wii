@@ -14,7 +14,7 @@
  * of the port's own, found by that address (melee_wii_mod_value): 20XX's menu
  * items point at theirs, and an item whose variable has none here is not
  * offered. They start as the image has them and are kept in
- * sd:/apps/melee/20xx.ini. */
+ * sd:/apps/melee-unlocked/20xx.ini. */
 
 #ifdef MELEE_ORIG_CODE
 

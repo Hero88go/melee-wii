@@ -46,8 +46,8 @@ typedef struct {
 void so_local_pads_reset(SoLocalPads *q);
 /* Queues the pad for `frame` (frames must increase). */
 void so_local_pads_push(SoLocalPads *q, const SoLocalPad *pad);
-/* Drops pads older than `min_acked_frame`, which is first raised to
- * newest - 128 so a peer that stops acking cannot grow the queue. */
+/* Drop pads older than min_acked_frame and retain at most 128 pads,
+ * including the newest, even when acknowledgements stop. */
 void so_local_pads_drop_acked(SoLocalPads *q, s32 min_acked_frame);
 const SoLocalPad *so_local_pads_newest(const SoLocalPads *q);
 /* The i-th newest pad (0 = newest). */
@@ -127,6 +127,8 @@ void so_time_sync_add(SoTimeSync *s, s32 offset_us);
 /* The mean of the middle third of the samples (Dolphin's
  * CalcTimeOffsetUs); `*valid` is 0 when there are too few samples. */
 s32 so_time_sync_offset(const SoTimeSync *s, int *valid);
+
+s32 so_time_sync_recent(const SoTimeSync *s, int *valid);
 
 /* The offset sample for one received pad packet, as in OnData: positive when
  * we run ahead of the peer. `local_frame`/`local_sent_us` are our newest

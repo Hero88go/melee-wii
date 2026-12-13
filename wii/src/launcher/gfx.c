@@ -8,6 +8,7 @@
 
 #include <gccore.h>
 #include <malloc.h>
+#include <stdio.h>
 #include <string.h>
 
 #define HEIGHT 480
@@ -96,6 +97,22 @@ void gfx_rect(int x, int y, int w, int h, u32 rgb, int alpha)
         u32* row = s_canvas + yy * s_width;
         for (int xx = x0; xx < x1; xx++) {
             row[xx] = blend(row[xx], rgb, alpha);
+        }
+    }
+}
+
+/* A picture (0xAARRGGBB, not premultiplied, sw x sh) at x, y, each pixel
+ * drawn as scale x scale (nearest: blocky), blended by its alpha */
+void gfx_image(const u32* argb, int sw, int sh, int x, int y, int scale)
+{
+    for (int sy = 0; sy < sh; sy++) {
+        for (int sx = 0; sx < sw; sx++) {
+            u32 p = argb[sy * sw + sx];
+            int a = (int) (p >> 24);
+            if (a == 0) {
+                continue;
+            }
+            gfx_rect(x + sx * scale, y + sy * scale, scale, scale, p & 0xFFFFFF, a);
         }
     }
 }
@@ -256,8 +273,38 @@ static inline void yuv(u32 c, int* y, int* u, int* v)
     *v = (28784 * r - 24103 * g - 4681 * b + 32768) / 65536 + 128;
 }
 
+/* Tests only: with sd:/apps/melee-unlocked/test_canvas.txt, the 400th frame's canvas is
+ * written to sd:/apps/melee-unlocked/canvas.ppm (a picture of the launcher without a TV) */
+static void test_canvas(void)
+{
+    static int frames, checked, on;
+    if (!checked) {
+        FILE* t = fopen("sd:/apps/melee-unlocked/test_canvas.txt", "rb");
+        checked = 1;
+        on = t != NULL;
+        if (t != NULL) {
+            fclose(t);
+        }
+    }
+    if (!on || ++frames != 400) {
+        return;
+    }
+    FILE* f = fopen("sd:/apps/melee-unlocked/canvas.ppm", "wb");
+    if (f == NULL) {
+        return;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", s_width, HEIGHT);
+    for (int i = 0; i < s_width * HEIGHT; i++) {
+        unsigned char px[3] = { (unsigned char) (s_canvas[i] >> 16), (unsigned char) (s_canvas[i] >> 8),
+                                (unsigned char) s_canvas[i] };
+        fwrite(px, 1, 3, f);
+    }
+    fclose(f);
+}
+
 void gfx_present(void)
 {
+    test_canvas();
     u32* xfb;
     int lines = s_mode->xfbHeight < HEIGHT ? s_mode->xfbHeight : HEIGHT;
     s_which ^= 1;

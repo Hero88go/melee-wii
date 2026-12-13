@@ -150,7 +150,7 @@ instruction where the link register is free, a branch to code of its own elsewhe
 the bodies of the SDK functions the port replaces and other unused MEM1. It tests itself at the
 start (the hashes in the log).
 
-Two files in `sd:/apps/melee` (the SD card only) are for tests: `nofused` turns it off, and
+Two files in `sd:/apps/melee-unlocked` (the SD card only) are for tests: `nofused` turns it off, and
 `fusedcount` counts the results that differ (in Dolphin, with a 32 MB MEM1).
 
 ## The input delay
@@ -160,15 +160,20 @@ connection and the round trip to them (`so_config_auto_delay`):
 
 | Round trip | Wired | Wi-Fi |
 |---|---|---|
-| up to 50 ms | 2 frames | 3 |
-| up to 100 ms | 3 | 4 |
-| over | 4 | 5 |
+| 1 to 20 ms | 1 frame | 2 frames |
+| Above 20 ms or unknown | 2 frames | 2 frames |
+
+**Fast polling** requests 2 ms GameCube controller polls independently of network
+prediction. It defaults to off and leaves offline PD + half VB timing alone.
+**Early inputs** is a separate online option, also off by default. It enables
+fast polling and exchanges provisional controller reports. A real input that
+differs can still trigger rollback.
 
 - The round trip is the median of ENet's newest 16 readings since connecting (a ping every 500 ms
   on the character select screen). With no reading yet, 75 ms is assumed.
 - The game takes the delay as the match starts. The log's `game: delay ...` line and the
   Diagnostics record say what was measured and chosen.
-- The launcher's **Delay frames** set to **Manual** (`input_delay=manual` in `config.ini`) fixes
+- Selecting a number under **Delay frames** or setting `input_delay=manual` fixes
   it instead, at what the character select screen's delay setting says: 1 to 9, 2 until it is
   changed, kept in `delay.txt` (`so_client_step_delay`). With Auto the setting is not shown.
 - The character select screen shows the connection (LAN or WiFi) where the boot codes have the
@@ -176,7 +181,7 @@ connection and the round trip to them (`so_config_auto_delay`):
   the launcher's setting only: `so_wii.c`, `apply_online_boot`). A game shows the ping in the
   corner where Slippi showed the delay.
 
-**`delay_adjust=1`** in `config.ini` (off without it; only with Auto) lets the delay follow the
+**`delay_adjust=1`** in `config.ini` (off without it; only with Auto) lets the wired delay follow the
 ping during a game, up or down a frame at a time: when the median ping of the last 3 s has been
 5 ms past the delay's limit for 3 s, and not within 10 s of the start or of the last change. Slippi
 fixes the delay for a game, so a change rewrites the game's ring of delayed pads and what the
@@ -215,7 +220,7 @@ Nintendo's Wii LAN Adapter, or a third-party one with that chip.
 ## Replays and console mirroring
 
 - **Replays** are what Slippi's recording codes send the device each game, written as the game
-  runs to `/apps/melee/slippi/replays/Game_<date>T<time>.slp` (a whole game doesn't fit in
+  runs to `/apps/melee-unlocked/slippi/replays/Game_<date>T<time>.slp` (a whole game doesn't fit in
   memory beside the savestates). The metadata holds the start time and `playedOn: "wii"` only. An
   SD card or USB drive too slow for the stream cuts the replay short.
 - **Console mirroring** is Slippi Nintendont's protocol: Slippi Launcher connects to the Wii to
@@ -233,7 +238,7 @@ Nintendo's Wii LAN Adapter, or a third-party one with that chip.
 For finding what makes online games run badly on a console and its connection. With the launcher's
 **Diagnostics** setting on, each online game is recorded in memory as it runs (nothing is written
 or logged during the game, so the record changes nothing of what it measures) and saved after it
-as `/apps/melee/logs/diag/game-<date>T<time>.bin`, up to 1 MB a game; the newest 40 are kept.
+as `/apps/melee-unlocked/logs/diag/game-<date>T<time>.bin`, up to 1 MB a game; the newest 40 are kept.
 The log gets a few `diag:` lines of summary for each game too.
 
 The record has:
@@ -266,7 +271,7 @@ minutes of a game, and with less room it holds less (the log says how much) or t
 
 ## `config.ini`
 
-`/apps/melee/slippi/config.ini`, on the drive Melee was started from: `key=value` lines (`#` or `;`
+`/apps/melee-unlocked/slippi/config.ini`, on the drive Melee was started from: `key=value` lines (`#` or `;`
 starts a comment). The launcher writes `input_delay`; the rest is by hand. `so_config.h` describes
 every key.
 

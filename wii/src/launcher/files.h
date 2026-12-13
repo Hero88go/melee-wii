@@ -12,6 +12,8 @@ typedef struct SlippiStatus {
 } SlippiStatus;
 
 void slippi_status(SlippiStatus* st);
+/* Removes the Slippi account (user.json); 0 when it was there */
+int slippi_forget_account(void);
 int slippi_account(char* name, int name_size, char* code, int code_size);
 /* Makes the files the manifest says are patched from the disc; 0, or -1 and
  * error. progress is called as each file starts and is done. */

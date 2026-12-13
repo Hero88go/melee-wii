@@ -4,6 +4,7 @@
  * needs is there (its folder, the account, its files), and starts Slippi
  * (wii/src/slippi/so_wii.c). */
 
+#include "launcher/yougame.h"
 #include "launcher.h"
 
 #include <dirent.h>
@@ -156,6 +157,7 @@ void launcher_mod_start(const LauncherSettings* s, void (*progress)(const char* 
 
 /* launcher/ui.c: the screen; returns with the settings to start with */
 int launcher_ui(LauncherSettings* settings);
+void launcher_art_free(void); /* launcher/ui.c: its pictures, before the game */
 
 void melee_wii_launch(void)
 {
@@ -170,8 +172,12 @@ void melee_wii_launch(void)
     launcher_settings_load(&s, LAUNCHER_SETTINGS);
     before = s;
     /* written only when changed: the fewer writes to the card the better */
-    if (launcher_ui(&s) == 0 && memcmp(&before, &s, sizeof(s)) != 0) {
-        launcher_settings_save(&s, LAUNCHER_SETTINGS);
+    {
+        int ui = launcher_ui(&s);
+        launcher_art_free();
+        if (ui == 0 && memcmp(&before, &s, sizeof(s)) != 0) {
+            launcher_settings_save(&s, LAUNCHER_SETTINGS);
+        }
     }
 
     if (s.mode == LAUNCH_MOD) {
@@ -208,9 +214,15 @@ void melee_wii_launch(void)
 
     memset(&so, 0, sizeof(so));
     so.online = s.mode == LAUNCH_ONLINE;
+    so.provider = so.online ? s.provider : 0;
     snprintf(so.root, sizeof(so.root), "%s", LAUNCHER_SLIPPI);
     so.controller_fix = s.controller_fix;
     so.lag = s.lag_reduction;
+    so.fast_poll = s.fast_poll;
+    so.early_inputs = s.early_inputs;
+    so.net_overlay = s.net_overlay;
+    so.dev_tag = s.dev_tag;
+    so.css_code = s.css_code;
     so.pal = s.pal;
     so.mods = s.mods;
     so.stages = s.stages;
@@ -244,11 +256,25 @@ void melee_wii_launch(void)
     if (CONF_GetNickName((u8*) so.nickname) <= 0 || so.nickname[0] == '\0') {
         snprintf(so.nickname, sizeof(so.nickname), "Wii");
     }
-    if (so.online && launcher_slippi_folder() < 0) {
-        melee_wii_fatal("Slippi Online needs your Slippi account: copy user.json from\n"
-                        "Slippi Launcher into %s.", LAUNCHER_SLIPPI);
+    {
+        /* owner 12-11: no YouGame account linked: Online Play opens on Slippi's page (Z says to link
+         * one in the launcher), when Slippi is set up */
+        char name[48];
+        if (so.online && so.provider == 1 && yg_account(name, sizeof(name)) <= 0 && launcher_slippi_folder() >= 0) {
+            so.provider = 0;
+        }
+        /* a tester 12-11: signed in to YouGame, Online Play opens on YouGame's
+         * page, where Ranked is (Slippi's page has no Ranked on the Wii; Z still switches) */
+        else if (so.online && yg_account(name, sizeof(name)) > 0) {
+            so.provider = 1;
+        }
     }
-    WL_LOG_I("launcher", "starting %s", so.online ? "Slippi Online" : "Melee");
+    if (so.online && so.provider == 0 && launcher_slippi_folder() < 0) {
+        /* (user.json gone since Slippi was last used: Online Play opens on
+         * YouGame, which signs in by itself; Z says what Slippi needs) */
+        so.provider = 1;
+    }
+    WL_LOG_I("launcher", "starting %s", !so.online ? "Melee" : so.provider ? "Online Play (YouGame)" : "Online Play (Slippi)");
     /* (the screen was skipped: before Slippi Online's start, as the screen
      * does it. Its reading takes a few MB of MEM2 for a moment; taken after
      * Slippi's own they left a hole below what stays, and with console

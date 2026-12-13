@@ -9,7 +9,8 @@
 #include "global.h"
 #include "so_tls.h"
 
-#define SO_WS_MESSAGE_MAX 8192	/* a match result with four players' chat: ~3 KB */
+#define SO_WS_MESSAGE_MAX 16384	/* a match result with four players' chat: ~3 KB; a YouGame
+				 * room relay frame: up to 12 KiB */
 
 typedef struct {
 	SoTls *tls;

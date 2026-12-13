@@ -1,3 +1,4 @@
+#include <stdint.h>
 // SPDX-License-Identifier: MIT
 // Files on the SD card and a USB drive (platform.h), over libfat and newlib's stdio.
 #include <errno.h>
@@ -137,10 +138,39 @@ WlResult wl_platform_fs_read_at(WlPlatformFile *file, uint64_t offset, void *dst
     if (offset + size > file->size) {
         return WL_ERR_RANGE;
     }
-    if (fseeko(file->f, (off_t)offset, SEEK_SET) != 0) {
-        return WL_ERR_IO;
+    if (fseeko(file->f, (off_t)offset, SEEK_SET) == 0 && fread(dst, 1, size, file->f) == size) {
+        return WL_OK;
     }
-    return fread(dst, 1, size, file->f) == size ? WL_OK : WL_ERR_IO;
+    /* A read the card or USB drive refused (owner 12-13: a USB game.iso failed the same two menu
+     * reads every time and the game waited forever). Try again in 32 KiB pieces, three times each,
+     * and say what failed: a short file and a drive error look different in the log. */
+    {
+        int err = errno, tries = 0;
+        uint32_t done = 0;
+        while (done < size) {
+            uint32_t n = size - done > 0x8000u ? 0x8000u : size - done;
+            size_t got = 0;
+            clearerr(file->f);
+            if (fseeko(file->f, (off_t)(offset + done), SEEK_SET) == 0) {
+                got = fread((uint8_t *)dst + done, 1, n, file->f);
+            }
+            if (got == n) {
+                done += n;
+                continue;
+            }
+            err = errno;
+            if (++tries > 3) {
+                WL_LOG_W("FS", "read_at: 0x%x of 0x%x bytes at 0x%llx read, then failed (errno %d, file 0x%llx bytes, eof %d)",
+                         (unsigned)done, (unsigned)size, (unsigned long long)offset, err,
+                         (unsigned long long)file->size, feof(file->f) ? 1 : 0);
+                return WL_ERR_IO;
+            }
+            usleep(20000u);
+        }
+        WL_LOG_I("FS", "read_at: 0x%x bytes at 0x%llx read in pieces after a failure (errno %d)", (unsigned)size,
+                 (unsigned long long)offset, err);
+        return WL_OK;
+    }
 }
 
 WlResult wl_platform_fs_write(WlPlatformFile *file, const void *src, uint32_t size) {

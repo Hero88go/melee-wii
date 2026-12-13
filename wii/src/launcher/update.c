@@ -290,7 +290,8 @@ static u32 CheckThread(void* unused)
     free(body);
     so_log("update: network up in %u ms, the answer %u ms after: latest %s", (unsigned) net_ms,
            (unsigned) (so_time_ms() - start - net_ms), s_version);
-    s_state = so_version_newer(s_version, MELEE_WII_VERSION) ? UPDATE_AVAILABLE : UPDATE_NONE;
+    int melee_wii_migrating(void);
+    s_state = so_version_newer(s_version, MELEE_WII_VERSION) || melee_wii_migrating() ? UPDATE_AVAILABLE : UPDATE_NONE;
     /* each start's log: shows this Wii reaches the collector, and its network */
     send_previous_run();
     so_logsend_trigger("launcher start");

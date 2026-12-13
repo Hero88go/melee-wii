@@ -20,6 +20,7 @@ struct WlPlatformFile {
     FILE *f;
     uint64_t size;
     bool used;
+    uint32_t piece; /* the most read in one go (0: all): USB 64 KiB, see wl_platform_fs_read_at */
 };
 
 static WlPlatformFile g_files[WL_FS_MAX_FILES];
@@ -127,6 +128,7 @@ WlResult wl_platform_fs_open(const char *path, WlPlatformFileMode mode, WlPlatfo
     file->f = f;
     file->size = fstat(fileno(f), &st) == 0 ? (uint64_t)st.st_size : 0u;
     file->used = true;
+    file->piece = device == WL_DEVICE_USB ? 0x10000u : 0u;
     *out = file;
     return WL_OK;
 }
@@ -138,17 +140,23 @@ WlResult wl_platform_fs_read_at(WlPlatformFile *file, uint64_t offset, void *dst
     if (offset + size > file->size) {
         return WL_ERR_RANGE;
     }
-    if (fseeko(file->f, (off_t)offset, SEEK_SET) == 0 && fread(dst, 1, size, file->f) == size) {
-        return WL_OK;
+    if (file->piece == 0 || size <= file->piece) {
+        if (fseeko(file->f, (off_t)offset, SEEK_SET) == 0 && fread(dst, 1, size, file->f) == size) {
+            return WL_OK;
+        }
     }
-    /* A read the card or USB drive refused (owner 12-13: a USB game.iso failed the same two menu
-     * reads every time and the game waited forever). Try again in 32 KiB pieces, three times each,
-     * and say what failed: a short file and a drive error look different in the log. */
+    /* In pieces: always on USB (owner 12-13: a 512 KiB read from a USB game.iso never came back,
+     * inside IOS; others failed at the same menu reads every time), and after any refused read,
+     * each piece tried three times. The log says what failed: a short file and a drive error
+     * look different. */
     {
-        int err = errno, tries = 0;
-        uint32_t done = 0;
+        int err = 0, tries = 0, failed = file->piece == 0 || size <= file->piece;
+        uint32_t done = 0, piece = file->piece ? file->piece : 0x8000u;
+        if (failed) {
+            err = errno;
+        }
         while (done < size) {
-            uint32_t n = size - done > 0x8000u ? 0x8000u : size - done;
+            uint32_t n = size - done > piece ? piece : size - done;
             size_t got = 0;
             clearerr(file->f);
             if (fseeko(file->f, (off_t)(offset + done), SEEK_SET) == 0) {
@@ -158,6 +166,7 @@ WlResult wl_platform_fs_read_at(WlPlatformFile *file, uint64_t offset, void *dst
                 done += n;
                 continue;
             }
+            failed = 1;
             err = errno;
             if (++tries > 3) {
                 WL_LOG_W("FS", "read_at: 0x%x of 0x%x bytes at 0x%llx read, then failed (errno %d, file 0x%llx bytes, eof %d)",
@@ -167,8 +176,10 @@ WlResult wl_platform_fs_read_at(WlPlatformFile *file, uint64_t offset, void *dst
             }
             usleep(20000u);
         }
-        WL_LOG_I("FS", "read_at: 0x%x bytes at 0x%llx read in pieces after a failure (errno %d)", (unsigned)size,
-                 (unsigned long long)offset, err);
+        if (failed) {
+            WL_LOG_I("FS", "read_at: 0x%x bytes at 0x%llx read in pieces after a failure (errno %d)", (unsigned)size,
+                     (unsigned long long)offset, err);
+        }
         return WL_OK;
     }
 }

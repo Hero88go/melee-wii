@@ -266,7 +266,7 @@ static int local_badge(void)
         int i;
         for (i = 0; name[i]; i++)
             name[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] + 32) : name[i];
-        badge = strcmp(name, "mtndewbatman") == 0 ? 4 : strcmp(name, "hero88go") == 0 ? 1 : strcmp(name, "seimi") == 0 || strcmp(name, "seimy") == 0 ? 2 : 0;
+        badge = strcmp(name, "<dev-c>") == 0 ? 4 : strcmp(name, "<dev-a>") == 0 ? 1 : strcmp(name, "<dev-b>") == 0 || strcmp(name, "<dev-b-alt>") == 0 ? 2 : 0;
     }
     return badge;
 }
@@ -348,7 +348,7 @@ int so_wii_start(const SoWiiSettings* settings)
         void melee_wii_hud_enable(int mask) __attribute__((weak));
         void melee_wii_dev_tag_patch(void) __attribute__((weak));
         /* Player tags (DEV tag) stay off on the Wii: with them on, real Wiis crashed at every game
-         * start (MtnDewBatman and Seimy 12-11; a player 12-13, DSI in lbHeap_80015F3C on each YouGame
+         * start (a tester and Seimy 12-11; a player 12-13, DSI in lbHeap_80015F3C on each YouGame
          * start, none with them off). Dolphin never showed it. Back once it is fixed on hardware. */
         const int dev_tag = 0;
         if (settings->dev_tag)
@@ -515,7 +515,7 @@ static char s_update[24];
 
 /* The online client idle (no search, no connection, no match) for `secs` in a row, waited for up to
  * `max_secs`: 1 when it was. Background network work (a TLS connection, seconds on a Wii's Wi-Fi) runs
- * only then, never beside a search or a match's start (MtnDewBatman 12-11: matches froze at "Ready") */
+ * only then, never beside a search or a match's start (a tester 12-11: matches froze at "Ready") */
 static int idle_for(u32 secs, u32 max_secs)
 {
     u32 quiet = 0;
@@ -539,7 +539,7 @@ static u32 UpdateWatchThread(void* unused)
     if (idle_for(3, 45))
         so_logsend_trigger("online session start");
     for (;;) {
-        /* (off since 1.2.30: MtnDewBatman 12-11, his Wii froze in the menus right after this check's TLS
+        /* (off since 1.2.30: a tester 12-11, his Wii froze in the menus right after this check's TLS
          * connection; the launcher's start installs updates by itself) */
         if (0 && !s_update[0] && idle_for(30, 600)) {
             u8* body = NULL;

@@ -1,3 +1,4 @@
+#include <ogc/lwp_watchdog.h>
 /* Adapted from dsoublet/SlippWii realtek-lan, loader/source/rtlnet.
  * libogc retains the handle for the entire PPC session. */
 #include <gccore.h>
@@ -17,8 +18,8 @@ void mu_close_adapter(unsigned driver) {
  * for how long a list without any adapter we know is given to change; and,
  * after an adapter was switched to its network mode (or went away while
  * being set up), for it to come back. */
-#define WAIT_MS         1000
-#define WAIT_OTHERS_MS  300
+#define WAIT_MS         2500 /* MU starts without an IOS reload: USB just initialised (12-13: adapters missed) */
+#define WAIT_OTHERS_MS  1500
 #define WAIT_AGAIN_MS   5000
 
 /* A set-up's result: the device was switched (or reset itself) and will
@@ -208,6 +209,9 @@ int mu_detect(RtlNetHandoff *h)
 	int round;
 
 	for (round = 0; round < 2; round++) {
+		/* real time, not passes: one USB_GetDeviceList can take most of a second (Dolphin: ~0.6 s), so
+		 * counting 100 ms a pass made 2.5 s into 15 s (12-13) */
+		u64 began = gettime();
 		u32 waited = 0;
 		int i, known, again = 0;
 
@@ -229,10 +233,13 @@ int mu_detect(RtlNetHandoff *h)
 			if (round ? waited >= WAIT_AGAIN_MS
 			          : (waited >= WAIT_MS || (count > 0 && waited >= WAIT_OTHERS_MS))) {
 				gprintf("rtlnet: no adapter found (%u USB devices)\r\n", (unsigned)count);
+				/* each device's IDs (a product, not a person): which adapter a player has */
+				for (i = 0; i < count; i++)
+					gprintf("rtlnet: USB device %04x:%04x, not a known adapter\r\n", list[i].vid, list[i].pid);
 				return -1;
 			}
 			usleep(100 * 1000);
-			waited += 100;
+			waited = (u32) ticks_to_millisecs(gettime() - began);
 		}
 
 		/* Every known adapter in turn, until one is set up. */

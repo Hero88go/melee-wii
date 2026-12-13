@@ -1,3 +1,5 @@
+#include <strings.h>
+#include <stdlib.h>
 /* The SDK's memory card, in slot A, kept on the SD card: one file per save in
  * sd:/apps/melee-unlocked/card, in the GCI format (the card's 64-byte directory entry,
  * then the file's blocks), named as Dolphin names them, so saves go between
@@ -317,6 +319,124 @@ static void* writer_main(void* arg)
     return NULL;
 }
 
+
+/* ---- RAW_IMPORT_BEGIN: Nintendont's .raw memory cards, read straight in (owner 12-13: "it needs to
+ * read .raw directly"). A .raw is a whole GameCube card: 8 KiB blocks, the directory in block 1 or 2
+ * and the block map in 3 or 4 (the copy with the newer update counter), each file a chain of blocks
+ * from its start. Each Melee save in it becomes a .gci in the card folder (Dolphin's name), unless a
+ * file of that name is there already. 20XX's memory-card loader is left out (raw_is_20xx). */
+#define RAW_BLOCK 0x2000u
+static unsigned raw_be16(const unsigned char* p) { return (unsigned) p[0] << 8 | p[1]; }
+/* 20XX Training Edition's memory-card edition: its loader runs its own code in the game and wrote
+ * over the port's memory (12-13, a black screen/crash every start). Its files say 20XX. */
+static int raw_is_20xx(const char* name)
+{
+    for (; name[0] && name[1] && name[2] && name[3]; name++) {
+        if (name[0] == '2' && name[1] == '0' && (name[2] | 32) == 'x' && (name[3] | 32) == 'x') {
+            return 1;
+        }
+    }
+    return 0;
+}
+/* Saves from one .raw into dir: the number written, or -1 for a file that is no card */
+static int raw_import(const char* raw_path, const char* dir, int* skipped_20xx)
+{
+    FILE* f = fopen(raw_path, "rb");
+    unsigned char hdr[RAW_BLOCK], dirb[2][RAW_BLOCK], bat[2][RAW_BLOCK];
+    long size;
+    int written = 0;
+    if (f == NULL) {
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < (long) (RAW_BLOCK * 5) || size % (long) RAW_BLOCK != 0 ||
+        size > 16L * 1024 * 1024 || fseek(f, 0, SEEK_SET) != 0 || fread(hdr, 1, RAW_BLOCK, f) != RAW_BLOCK ||
+        fread(dirb, 1, sizeof dirb, f) != sizeof dirb || fread(bat, 1, sizeof bat, f) != sizeof bat)
+    {
+        fclose(f);
+        return -1;
+    }
+    unsigned blocks = (unsigned) (size / RAW_BLOCK);
+    const unsigned char* d = (short) raw_be16(dirb[1] + 0x1FFA) > (short) raw_be16(dirb[0] + 0x1FFA) ? dirb[1] : dirb[0];
+    const unsigned char* b = (short) raw_be16(bat[1] + 4) > (short) raw_be16(bat[0] + 4) ? bat[1] : bat[0];
+    for (int i = 0; i < 127; i++) {
+        const unsigned char* e = d + i * 0x40;
+        char name[33], path[160];
+        unsigned start = raw_be16(e + 0x36), len = raw_be16(e + 0x38);
+        if (e[0] == 0xFF || memcmp(e, "GALE", 4) != 0 || memcmp(e + 4, "01", 2) != 0 || len == 0 || len > blocks) {
+            continue;
+        }
+        memcpy(name, e + 8, 32);
+        name[32] = '\0';
+        if (raw_is_20xx(name)) {
+            if (skipped_20xx) {
+                (*skipped_20xx)++;
+            }
+            continue;
+        }
+        snprintf(path, sizeof path, "%s/01-GALE-%s.gci", dir, name);
+        FILE* out = fopen(path, "rb");
+        if (out != NULL) {
+            fclose(out);
+            continue; /* (never over a save that is there) */
+        }
+        unsigned char* data = malloc((size_t) len * RAW_BLOCK);
+        unsigned blk = start, n = 0;
+        while (data != NULL && n < len && blk >= 5 && blk < blocks) {
+            if (fseek(f, (long) blk * RAW_BLOCK, SEEK_SET) != 0 || fread(data + (size_t) n * RAW_BLOCK, 1, RAW_BLOCK, f) != RAW_BLOCK) {
+                break;
+            }
+            n++;
+            blk = raw_be16(b + 0x0A + (blk - 5) * 2);
+        }
+        if (data != NULL && n == len) {
+            char tmp[168];
+            snprintf(tmp, sizeof tmp, "%s.part", path);
+            out = fopen(tmp, "wb");
+            int ok = out != NULL && fwrite(e, 1, 0x40, out) == 0x40 &&
+                     fwrite(data, 1, (size_t) len * RAW_BLOCK, out) == (size_t) len * RAW_BLOCK;
+            if (out != NULL && fclose(out) != 0) {
+                ok = 0;
+            }
+            if (ok && rename(tmp, path) == 0) {
+                written++;
+            } else {
+                remove(tmp);
+            }
+        }
+        free(data);
+    }
+    fclose(f);
+    return written;
+}
+/* RAW_IMPORT_END */
+
+static void import_raw_cards(void)
+{
+    const char* melee_wii_drive_root(void);
+    char where[2][64], path[160];
+    snprintf(where[0], sizeof where[0], "%s", CARD_DIR);
+    snprintf(where[1], sizeof where[1], "%ssaves", melee_wii_drive_root()); /* (Nintendont's) */
+    for (int w = 0; w < 2; w++) {
+        DIR* dir = opendir(where[w]);
+        struct dirent* ent;
+        if (dir == NULL) {
+            continue;
+        }
+        while ((ent = readdir(dir)) != NULL) {
+            size_t len = strlen(ent->d_name);
+            if (len < 5 || ent->d_name[0] == '.' || strcasecmp(ent->d_name + len - 4, ".raw") != 0) {
+                continue;
+            }
+            int skipped = 0;
+            snprintf(path, sizeof path, "%s/%s", where[w], ent->d_name);
+            int n = raw_import(path, CARD_DIR, &skipped);
+            OSReport("CARD: %s: %s%d Melee save(s) added%s\n", path, n < 0 ? "not a memory card, " : "", n < 0 ? 0 : n,
+                     skipped ? ", 20XX's memory-card loader left out (use a 20XX ISO)" : "");
+        }
+        closedir(dir);
+    }
+}
+
 static void load(void)
 {
     DIR* dir = opendir(CARD_DIR);
@@ -347,6 +467,16 @@ static void load(void)
             wl_platform_fs_close(file);
             continue;
         }
+        {
+            char nm[33];
+            memcpy(nm, ent.fileName, 32);
+            nm[32] = '\0';
+            if (raw_is_20xx(nm) || raw_is_20xx(d->d_name)) {
+                OSReport("CARD: %s is 20XX's memory-card loader: not given to the game (for 20XX use a 20XX ISO)\n", path);
+                wl_platform_fs_close(file);
+                continue;
+            }
+        }
         Slot* slot = &s_slots[n];
         slot->data = memalign(32, ent.length * CARD_SECTOR_SIZE);
         if (slot->data == NULL ||
@@ -357,6 +487,13 @@ static void load(void)
             free(slot->data);
             slot->data = NULL;
             wl_platform_fs_close(file);
+            {
+                /* (12-13) the game then makes a new save of the same name, unasked: keep this one, aside */
+                char aside[112];
+                snprintf(aside, sizeof(aside), "%s.unreadable", path);
+                remove(aside);
+                OSReport("CARD: kept as %s (%s)\n", aside, rename(path, aside) == 0 ? "moved" : "could not move");
+            }
             continue;
         }
         wl_platform_fs_close(file);
@@ -404,6 +541,7 @@ void CARDInit(void)
         OSReport("CARD: no memory for the writer\n");
         return;
     }
+    import_raw_cards();
     load();
     s_present = TRUE;
     LWP_CreateThread(&s_writer, writer_main, NULL, s_writer_stack,

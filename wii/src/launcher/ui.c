@@ -663,6 +663,16 @@ static void install_update(void)
         update_outcome("The update failed", RED, error, "Press A to continue");
         return;
     }
+    {
+        int melee_wii_migrating(void);
+        void melee_wii_run_own(void);
+        if (melee_wii_migrating()) {
+            so_log("update: moved to its own folder: starting it");
+            gfx_shutdown();
+            input_shutdown();
+            melee_wii_run_own(); /* (returns only when it can't: the outcome screen below) */
+        }
+    }
     update_outcome("Updated", GREEN, "Start Melee for the Wii again from the Homebrew Channel.", "Press A to exit");
     gfx_shutdown();
     input_shutdown();
@@ -1544,7 +1554,8 @@ int launcher_ui(LauncherSettings* s)
          * once, once a start (a failed one is left to "Updates") */
         {
             static int auto_tried;
-            if (!auto_tried && s->auto_update && update_state() == UPDATE_AVAILABLE) {
+            int melee_wii_migrating(void);
+            if (!auto_tried && (s->auto_update || melee_wii_migrating()) && update_state() == UPDATE_AVAILABLE) {
                 auto_tried = 1;
                 so_log("update: auto update to %s", update_version());
                 install_update();

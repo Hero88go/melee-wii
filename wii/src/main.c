@@ -1,3 +1,5 @@
+#include <strings.h>
+#include <dirent.h>
 /* The program's start: the console's services (wiilib's platform layer over
  * libogc), then the game's own main (gm/gmmain.c, built as melee_main) */
 
@@ -754,9 +756,26 @@ const char* melee_wii_drive_name(void)
     return strncmp(s_drive, "usb:", 4) == 0 ? "USB drive" : "SD card";
 }
 
+static int s_from_legacy; /* started from apps/melee (MU 1.2.43 and before shared Wize's folder) */
+static int s_migrating;   /* this start installs Melee Unlocked into its own folder, then runs it */
+static char s_legacy_dir[32];
+
+int melee_wii_migrating(void)
+{
+    return s_migrating;
+}
+
 static void pick_app_dir(int argc, char** argv)
 {
     const char* path = argc > 0 && argv != NULL && argv[0] != NULL ? argv[0] : "";
+    /* (tests: Dolphin passes no path; sd:/apps/melee/legacytest stands in for a start from there) */
+    if (path[0] == '\0' && wl_platform_fs_exists("sd:/apps/melee/legacytest")) {
+        path = "sd:/apps/melee/boot.dol";
+    }
+    if (strstr(path, "/apps/melee/") != NULL) {
+        s_from_legacy = 1;
+        snprintf(s_legacy_dir, sizeof(s_legacy_dir), "%sapps/melee", strncmp(path, "usb:", 4) == 0 ? "usb:/" : "sd:/");
+    }
     int from_usb = strncmp(path, "usb:", 4) == 0;
     if (!from_usb && (strncmp(path, "sd:", 3) == 0 || wl_platform_fs_exists("sd:/apps/melee-unlocked/boot.dol"))) {
         return;
@@ -769,6 +788,117 @@ static void pick_app_dir(int argc, char** argv)
     snprintf(s_app_dir, sizeof(s_app_dir), "%sapps/melee-unlocked", s_drive);
     snprintf(s_slippi_dir, sizeof(s_slippi_dir), "%s/slippi", s_app_dir);
     snprintf(s_settings, sizeof(s_settings), "%s/settings.ini", s_app_dir);
+}
+
+int melee_wii_run_dol(const u8* dol, u32 len, char* why, int why_size);
+
+/* ---- the old folder (owner 12-13: "do it all for them so they don't have to unplug, just update") -----
+ * MU 1.2.43 and before lived in apps/melee, Wize's folder, and their updater can only write there. The
+ * old feed now gives them this build in apps/melee. Started from there it copies the player's accounts,
+ * settings and saves to apps/melee-unlocked (never over a file that is there), installs the current
+ * release into it with the normal checked updater, and from then on starts it straight away. The game
+ * image stays where it is: dvd.c also looks in apps/melee. */
+static int copy_small(const char* from, const char* to)
+{
+    FILE *in, *out;
+    char buf[4096];
+    size_t n;
+    int ok = 1;
+    if (wl_platform_fs_exists(to) || (in = fopen(from, "rb")) == NULL) {
+        return 0;
+    }
+    if ((out = fopen(to, "wb")) == NULL) {
+        fclose(in);
+        return 0;
+    }
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
+            ok = 0;
+            break;
+        }
+    }
+    fclose(in);
+    if (fclose(out) != 0 || !ok) {
+        remove(to);
+        return 0;
+    }
+    return 1;
+}
+
+static int copy_folder(const char* sub)
+{
+    char from[96], to[96], a[192], b[192];
+    int n = 0;
+    snprintf(from, sizeof from, "%s/%s", s_legacy_dir, sub);
+    snprintf(to, sizeof to, "%s/%s", s_app_dir, sub);
+    DIR* dir = opendir(from);
+    if (dir == NULL) {
+        return 0;
+    }
+    wl_platform_fs_mkdir(to);
+    struct dirent* e;
+    while ((e = readdir(dir)) != NULL) {
+        size_t len = strlen(e->d_name);
+        if (e->d_name[0] == '.' || len < 5 || len > 90 || (strcasecmp(e->d_name + len - 4, ".gci") != 0 &&
+                                                            strcasecmp(e->d_name + len - 4, ".raw") != 0)) {
+            continue;
+        }
+        snprintf(a, sizeof a, "%s/%s", from, e->d_name);
+        snprintf(b, sizeof b, "%s/%s", to, e->d_name);
+        n += copy_small(a, b);
+    }
+    closedir(dir);
+    return n;
+}
+
+/* The installed Melee Unlocked, run in place of this start. Returns only when it can't. */
+void melee_wii_run_own(void)
+{
+    char path[96], why[96];
+    snprintf(path, sizeof path, "%s/boot.dol", s_app_dir);
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) {
+        return;
+    }
+    long len = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    u8* dol = len > 0x100 && len < 16 * 1024 * 1024 ? memalign(32, (size_t) len) : NULL;
+    if (dol != NULL && fseek(f, 0, SEEK_SET) == 0 && fread(dol, 1, (size_t) len, f) == (size_t) len) {
+        fclose(f);
+        WL_LOG_I("melee", "old folder: starting %s", path);
+        wl_platform_log_flush();
+        melee_wii_run_dol(dol, (u32) len, why, sizeof why);
+        WL_LOG_W("melee", "old folder: could not start it (%s)", why);
+        free(dol);
+        return;
+    }
+    fclose(f);
+    free(dol);
+}
+
+static void legacy_move(void)
+{
+    char a[96], b[96], own[96];
+    if (!s_from_legacy) {
+        return;
+    }
+    snprintf(own, sizeof own, "%s/boot.dol", s_app_dir);
+    if (wl_platform_fs_exists(own)) {
+        melee_wii_run_own(); /* (the old tile keeps working: it starts the real one) */
+        return;
+    }
+    wl_platform_fs_mkdir(s_app_dir);
+    snprintf(a, sizeof a, "%s/slippi", s_app_dir);
+    wl_platform_fs_mkdir(a);
+    int n = 0;
+    static const char* const files[] = { "slippi/user.json", "slippi/yougame.json", "settings.ini" };
+    for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(a, sizeof a, "%s/%s", s_legacy_dir, files[i]);
+        snprintf(b, sizeof b, "%s/%s", s_app_dir, files[i]);
+        n += copy_small(a, b);
+    }
+    n += copy_folder("card") + copy_folder("cardslippi");
+    s_migrating = 1;
+    WL_LOG_I("melee", "old folder %s: %d files copied to %s; installing Melee Unlocked there", s_legacy_dir, n, s_app_dir);
 }
 
 void melee_wii_aram_reserve(void); /* ar.c */
@@ -798,6 +928,7 @@ int main(int argc, char** argv)
         snprintf(logs, sizeof(logs), "%s/logs", s_app_dir);
         wl_platform_log_init(logs);
     }
+    legacy_move();
     s_main_thread = LWP_GetSelf();
     if (wl_platform_fs_exists("sd:/apps/melee-unlocked/exittest")) {
         exit_test_stub();

@@ -28,9 +28,9 @@
 static const char* const s_image_paths[] = {
     "sd:/apps/melee-unlocked/game.iso",  "sd:/apps/melee-unlocked/GALE01.iso",
     "sd:/games/GALE01.iso",     "sd:/games/melee.iso",
-    "sd:/melee.iso",            "usb:/apps/melee-unlocked/game.iso",
+    "sd:/melee.iso",            "sd:/apps/melee/game.iso",  "usb:/apps/melee-unlocked/game.iso",
     "usb:/apps/melee-unlocked/GALE01.iso", "usb:/games/GALE01.iso",
-    "usb:/games/melee.iso",     "usb:/melee.iso",
+    "usb:/games/melee.iso",     "usb:/melee.iso",  "usb:/apps/melee/game.iso",
 };
 
 static WlPlatformFile* s_file;
@@ -528,6 +528,14 @@ static void* io_thread(void* arg)
             OSReport("DVD: read of 0x%x bytes at 0x%x failed (%s)\n",
                      (unsigned) block->length, (unsigned) block->offset,
                      wl_result_name(r));
+            if (r == WL_ERR_IO) {
+                /* (owner 12-13: a USB game.iso failed the same menu read every time, and the game
+                 * waited forever) the retries in wl_platform_fs_read_at are spent: tell the player */
+                void melee_wii_fatal(const char* fmt, ...);
+                melee_wii_fatal("Part of your game file could not be read.\n\n"
+                                "Copy your Melee ISO again with Melee Unlocked Setup (it checks every byte),\n"
+                                "or put game.iso on the SD card instead of the USB drive.");
+            }
         }
         enabled = OSDisableInterrupts();
         s_current = NULL;

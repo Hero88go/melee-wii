@@ -43,7 +43,7 @@ extern char __slippi_online_stack_addr, __slippi_online_stack_size;
 #define PAD_HOLD_CHECK_US 2000
 /* Wi-Fi joins the access point and gets its address seconds after IOS
  * starts; a search waits this long for one, then retries the server's name. */
-#define LINK_WAIT_MS 10000
+#define LINK_WAIT_MS 20000 /* 12-13: a Wi-Fi Wii had no address after 10 s; real Wiis take 4-7 s to start */
 #define LINK_WAIT_STEP_US 250000
 #define RESOLVE_ATTEMPTS 3
 #define RESOLVE_RETRY_US 1000000
@@ -214,6 +214,9 @@ static void set_state(SoClientState state)
 
 static void set_error(const char *text)
 {
+	/* (owner 12-13: as easy as possible) Slippi's server text assumes a PC with its launcher */
+	if (text && strstr(text, "verify email") != NULL)
+		text = "One-time step: open Slippi Launcher on any computer and accept the rules. YouGame works now.";
 	strlcpy(c.error, text, sizeof(c.error));
 	set_state(SO_CLIENT_ERROR);
 	so_logsend_trigger(text);	/* the log, to fix what failed */

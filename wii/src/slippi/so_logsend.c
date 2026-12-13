@@ -6,6 +6,7 @@
 #include "so_tcp.h"
 #include "so_tls.h"
 #include <stdlib.h>
+#include <stdint.h>
 #include "so_util.h"
 #include "../launcher.h"
 #include "string.h"
@@ -13,11 +14,18 @@
 #define TAIL_SIZE (16 * 1024)
 #define EVERY_MS (120 * 1000)
 
-static volatile int s_busy;
+static u32 s_busy; /* nonzero start time also identifies the current worker */
+/* A live fault can arrive during a routine POST. Keep one pending reason
+ * without overwriting the active request body. A crash takes precedence. */
+static unsigned s_pending_fault;
+static const char *take_fault(void)
+{
+	unsigned kind = __atomic_exchange_n(&s_pending_fault, 0, __ATOMIC_ACQ_REL);
+	return kind & 2 ? "crash (live)" : kind & 1 ? "freeze (live)" : NULL;
+}
 static volatile u32 s_last_ms;
 static char s_why[64];
-static char s_tail[TAIL_SIZE];
-static char s_head[512];
+
 
 /* The launcher's background check can finish after a match starts.
  * Share its failure with the end-of-game report rather than starting
@@ -65,13 +73,6 @@ static void url_escape(const char *in, char *out, int size)
 /* One POST of the log: over TLS (443) or plain (80). 0 when the collector
  * said it has it. Its own connection each time (malloc'd): a stuck one never
  * holds the next attempt's. */
-static int post_buf(u32 addr, int tls, const char *hbuf, int head, const char *body, int len);
-
-static int post(u32 addr, int tls, int head, int len)
-{
-	return post_buf(addr, tls, s_head, head, s_tail, len);
-}
-
 static int post_buf(u32 addr, int tls, const char *hbuf, int head, const char *body, int len)
 {
 	char answer[64];
@@ -99,28 +100,28 @@ static int post_buf(u32 addr, int tls, const char *hbuf, int head, const char *b
 	return ok ? 0 : -2;
 }
 
-static u32 SendThread(void *unused)
+static void send_current(const char *reason, u32 ticket)
 {
+	/* The 64 KiB worker stack owns its snapshot. An old timed-out
+	 * connection cannot reuse another POST's headers or body. */
+	char body[TAIL_SIZE], header[512];
 	char why[200];
 	u32 addr;
 	int len, head, how;
-	(void)unused;
 	if (so_background_report_priority)
 		so_background_report_priority();
 	so_sleep_us(3000000);	/* the lines that follow the error, too */
-	if (defer_background_report(s_why)) {
-		s_busy = 0;
-		return 0;
+	if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) != ticket || defer_background_report(reason)) {
+		return;
 	}
-	len = so_log_tail(s_tail, sizeof(s_tail));
-	url_escape(s_why, why, sizeof(why));
-	head = so_snprintf(s_head, sizeof(s_head),
+	len = so_log_tail(body, sizeof(body));
+	url_escape(reason, why, sizeof(why));
+	head = so_snprintf(header, sizeof(header),
 		"POST /log?v=%s&why=%s HTTP/1.1\r\nHost: %s\r\nUser-Agent: melee-wii\r\nContent-Type: text/plain\r\n"
 		"Content-Length: %d\r\nConnection: close\r\n\r\n", MELEE_WII_VERSION, why, SO_LOGSEND_HOST, len);
 	if (so_resolve(SO_LOGSEND_HOST, &addr) < 0) {
 		so_log("logsend: the log collector's name could not be looked up");
-		s_busy = 0;
-		return 0;
+		return;
 	}
 	/* TLS first (a network that blocks or rewrites plain HTTP still lets it
 	 * through), plain HTTP when TLS fails */
@@ -129,15 +130,40 @@ static u32 SendThread(void *unused)
 	for (int attempt = 0; attempt < 3 && how == 0; attempt++) {
 		if (attempt)
 			so_sleep_us(2000000);
-		if (defer_background_report(s_why))
+		if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) != ticket || defer_background_report(reason))
 			break;
-		if (post(addr, 1, head, len) == 0)
+		if (post_buf(addr, 1, header, head, body, len) == 0)
 			how = 1;
-		else if (!defer_background_report(s_why) && post(addr, 0, head, len) == 0)
+		else if (!defer_background_report(reason) && post_buf(addr, 0, header, head, body, len) == 0)
 			how = 2;
 	}
 	so_log("logsend: %u bytes of log %s", (unsigned)len, how == 1 ? "sent (TLS)" : how == 2 ? "sent (plain)" : "NOT sent");
-	s_busy = 0;
+}
+
+static u32 SendThread(void *arg)
+{
+	u32 ticket = (u32)(uintptr_t)arg;
+	char reason[64];
+	strlcpy(reason, s_why, sizeof(reason));
+	for (;;) {
+		send_current(reason, ticket);
+		u32 expected = ticket;
+		if (!__atomic_compare_exchange_n(&s_busy, &expected, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			break;
+		if (!__atomic_load_n(&s_pending_fault, __ATOMIC_ACQUIRE))
+			break;
+		expected = 0;
+		ticket = so_time_ms() | 1u;
+		if (!__atomic_compare_exchange_n(&s_busy, &expected, ticket, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			break;
+		const char *next = take_fault();
+		if (!next) {
+			expected = ticket;
+			__atomic_compare_exchange_n(&s_busy, &expected, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+			break;
+		}
+		strlcpy(reason, next, sizeof(reason));
+	}
 	return 0;
 }
 
@@ -167,7 +193,6 @@ int so_logsend_post_text(const char *why, const char *text, int len)
 /* (a send stuck longer than this, in a connect that never returns, no longer
  * holds the next one back) */
 #define STUCK_MS 30000
-static volatile u32 s_busy_since;
 
 void so_logsend_trigger(const char *why)
 {
@@ -177,13 +202,23 @@ void so_logsend_trigger(const char *why)
 		return;
 	if (so_local_ip() == 0)
 		return;
-	if (s_busy && now - s_busy_since < STUCK_MS)
-		return;
+	unsigned fault = why && !strcmp(why, "crash (live)") ? 2 :
+	                 why && !strcmp(why, "freeze (live)") ? 1 : 0;
+	if (fault)
+		__atomic_fetch_or(&s_pending_fault, fault, __ATOMIC_RELEASE);
 	/* errors always go; a game's routine log at most every two minutes */
 	if (routine && !s_update_pending && s_last_ms && now - s_last_ms < EVERY_MS)
 		return;
-	s_busy = 1;
-	s_busy_since = now;
+	u32 ticket = now | 1u;
+	u32 current = __atomic_load_n(&s_busy, __ATOMIC_ACQUIRE);
+	if ((current && ticket - current < STUCK_MS) ||
+	    !__atomic_compare_exchange_n(&s_busy, &current, ticket, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		return;
+	const char *pending = take_fault();
+	if (pending) {
+		why = pending;
+		routine = 0;
+	}
 	if (routine)
 		s_last_ms = now ? now : 1;
 	if (routine && s_update_pending) {
@@ -191,9 +226,11 @@ void so_logsend_trigger(const char *why)
 		s_update_pending = 0;
 	}
 	strlcpy(s_why, why ? why : "", sizeof(s_why));
-	if (so_thread_start(SendThread, NULL, NULL, 64 * 1024, 0) < 0) {
+	if (so_thread_start(SendThread, (void *)(uintptr_t)ticket, NULL, 64 * 1024, 0) < 0) {
 		if (!strcmp(s_why, GAME_AND_UPDATE))
 			s_update_pending = 1;
-		s_busy = 0;
+		if (pending)
+			__atomic_fetch_or(&s_pending_fault, !strcmp(pending, "crash (live)") ? 2u : 1u, __ATOMIC_RELEASE);
+		__atomic_compare_exchange_n(&s_busy, &ticket, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 	}
 }

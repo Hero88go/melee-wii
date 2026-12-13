@@ -282,6 +282,13 @@ static void tail_add(const char* line)
     IRQ_Restore(level);
 }
 
+/* The system log has the stack and device registers missing from the
+ * short online exception message. Share the existing interrupt-safe ring. */
+void wl_fault_line(const char* line)
+{
+    tail_add(line);
+}
+
 int so_log_tail(char* out, int size)
 {
     u32 len, first, level = IRQ_Disable();

@@ -90,7 +90,11 @@ WL_NORETURN void wl_platform_exit(WlExitTarget target) {
     }
 }
 
-// The watcher: a thread above the program's, so the buttons work while it loads or stalls
+// The watcher: a thread above every other (libogc's highest), so the buttons work and a stall is
+// logged while it loads or stalls. Slippi's threads run at 110 (so_platform_ogc.c); at the same 110
+// a thread of theirs that never blocked kept it from running: the console froze online with no
+// stall in the log and its reset button dead (1.2.44 reports, 12-13)
+#define WATCH_PRIORITY 127
 static lwp_t g_watch_thread = LWP_THREAD_NULL;
 static uint32_t g_watch_period_ms;
 static void (*g_watch_tick)(void *user);
@@ -125,7 +129,7 @@ WlResult wl_platform_system_watch_start(uint32_t period_ms, void (*tick)(void *u
     g_watch_period_ms = period_ms != 0u ? period_ms : 16u;
     g_watch_tick = tick;
     g_watch_user = user;
-    if (LWP_CreateThread(&g_watch_thread, watch_main, NULL, g_watch_stack, sizeof g_watch_stack, 110) < 0) {
+    if (LWP_CreateThread(&g_watch_thread, watch_main, NULL, g_watch_stack, sizeof g_watch_stack, WATCH_PRIORITY) < 0) {
         g_watch_thread = LWP_THREAD_NULL;
         return WL_ERR_FAILED;
     }

@@ -48,57 +48,64 @@ static volatile int s_net;
 static char s_crash[16 * 1024];
 static int s_crash_len;
 
-/* Whether the whole log has `what` anywhere (a run's start lines are far before its last 16 KB) */
-static int s_played_online;
-/* sent.txt as it is to be once the report is sent; s_report_sent set by the check's thread */
 static char s_sent_next[512];
 static volatile int s_report_sent;
 
-static void scan_whole(FILE* f)
+/* Scan on the launcher thread. A watchdog can keep logging long after the
+ * original fault. Keep the exception header, register dump, stack and device
+ * state together, even if the final 16 KiB contain only unrelated messages.
+ * Keep ordinary online reports at the tail. No additional gameplay buffers. */
+static int report_window(const char* path, long* size, int* fault, int tail_only)
 {
     static char chunk[4096 + 64];
+    FILE* f = fopen(path, "rb");
+    long crash = -1, freeze = -1, pos = 0;
     size_t carry = 0, n;
-    s_played_online = 0;
-    while ((n = fread(chunk + carry, 1, 4096, f)) > 0) {
+    int online = tail_only, result = 0;
+    *fault = 0;
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0 || (*size = ftell(f)) <= 0) goto done;
+    if (!tail_only && fseek(f, 0, SEEK_SET) != 0) goto done;
+    while (!tail_only && (n = fread(chunk + carry, 1, 4096, f)) > 0) {
         size_t len = carry + n;
+        /* A torn card write must not hide later diagnostic lines. */
+        for (size_t i = carry; i < len; ++i)
+            if (!chunk[i]) chunk[i] = '\n';
         chunk[len] = '\0';
-        if (strstr(chunk, "starting Online Play") != NULL || strstr(chunk, "starting the game") != NULL) {
-            s_played_online = 1;
-            return;
+        const char* hit = strstr(chunk, "crash:");
+        if (hit) {
+            crash = pos - (long) carry + (hit - chunk);
+            break;
         }
-        carry = len < 32 ? len : 32; /* (a line split across two reads) */
+        if (freeze < 0 && (hit = strstr(chunk, "no new frame")) != NULL)
+            freeze = pos - (long) carry + (hit - chunk);
+        if (!online && (strstr(chunk, "starting Online Play") || strstr(chunk, "starting the game")))
+            online = 1;
+        pos += (long) n;
+        carry = len < 32 ? len : 32;
         memmove(chunk, chunk + len - carry, carry);
     }
-}
-
-/* A log's last 16 KB into s_crash; its size in *size */
-static int read_tail(const char* path, long* size)
-{
-    FILE* f = fopen(path, "rb");
-    int n = 0;
-    *size = 0;
-    if (f == NULL) {
-        return 0;
-    }
-    scan_whole(f);
-    fseek(f, 0, SEEK_SET);
-    if (fseek(f, 0, SEEK_END) == 0 && (*size = ftell(f)) > 0) {
-        long from = *size > (long) sizeof(s_crash) - 1 ? *size - (long) sizeof(s_crash) + 1 : 0;
-        if (fseek(f, from, SEEK_SET) == 0) {
-            n = (int) fread(s_crash, 1, sizeof(s_crash) - 1, f);
-        }
-    }
-    fclose(f);
-    if (n < 0) {
-        n = 0;
-    }
+    if (ferror(f)) goto done;
+    long anchor = crash >= 0 ? crash : freeze;
+    *fault = anchor >= 0;
+    if (!online && !*fault) goto done;
+    long from = *size - (long) sizeof(s_crash) + 1;
+    if (*fault && from > anchor - 1024) from = anchor - 1024;
+    if (from < 0) from = 0;
+    if (fseek(f, from, SEEK_SET) != 0) goto done;
+    n = fread(s_crash, 1, sizeof(s_crash) - 1, f);
+    if (ferror(f) || (n < sizeof(s_crash) - 1 && from + (long)n != *size)) goto done;
+    for (size_t i = 0; i < n; ++i)
+        if (!s_crash[i]) s_crash[i] = '\n';
     s_crash[n] = '\0';
-    return n;
+    result = (int)n;
+done:
+    fclose(f);
+    return result;
 }
 
-/* The newest of the last three runs' logs that ended in a crash ("crash:") or a freeze (the watch's
- * "no new frame": a tester 12-11, a match that froze with its sound buzzing left no crash line),
- * each sent once (logs/sent.txt keeps which: a log's size and a sum of its end) */
+/* Prefer an unsent fault to a newer clean game. Re-read only the selected
+ * online tail if all three logs contained no pending fault. */
 void update_note_last_crash(void)
 {
     char path[96], sent[512] = "", mark[32];
@@ -110,20 +117,17 @@ void update_note_last_crash(void)
         sent[n > 0 ? n : 0] = '\0';
         fclose(f);
     }
-    for (int k = 1; k <= 3; k++) {
+    int fallback = 0;
+    for (int index = 1; index <= 4; ++index) {
+        int tail_only = index == 4;
+        int k = tail_only ? fallback : index;
+        if (!k) break;
         long size;
         u32 sum = 0;
-        int n;
+        int fault;
         snprintf(path, sizeof(path), "%s/logs/log-%d.txt", LAUNCHER_DIR, k);
-        n = read_tail(path, &size);
-        so_log("logs: log-%d.txt: %ld bytes, %s", k, size, n == 0 ? "none" : s_played_online ? "played online" : "no online play");
-        /* (and the last run whenever it played online, whatever its end: a tester 12-11, a YouGame
-         * failure that was neither a crash nor a freeze sent nothing) */
-        if (n == 0 || (strstr(s_crash, "crash:") == NULL && strstr(s_crash, "no new frame") == NULL &&
-                       !s_played_online)) { /* (any of the last three: a tester 12-11 often starts twice,
-                                             * and his crashed run was then two starts back, never sent) */
-            continue;
-        }
+        int n = report_window(path, &size, &fault, tail_only);
+        if (!n || (!fault && fallback && !tail_only)) continue;
         for (int i = 0; i < n; i++) {
             sum = sum * 31 + (u8) s_crash[i];
         }
@@ -131,6 +135,10 @@ void update_note_last_crash(void)
         if (strstr(sent, mark) != NULL) {
             so_log("logs: log-%d.txt sent at an earlier start", k);
             continue; /* (sent at an earlier start) */
+        }
+        if (!fault && !tail_only) {
+            fallback = k;
+            continue;
         }
         s_crash_len = n;
         /* noted as sent (the newest few kept) */
@@ -219,6 +227,21 @@ static int read_release(const char* text, u32 len)
     return -1;
 }
 
+/* An update service failure does not imply the collector is down.
+ * Keep a failed upload available for the next check on this boot. */
+static void send_previous_run(void)
+{
+    if (s_crash_len > 0) {
+        if (so_logsend_post_text(strstr(s_crash, "crash:") != NULL         ? "crash report (last run)"
+                                 : strstr(s_crash, "no new frame") != NULL ? "freeze report (last run)"
+                                                                           : "online run (last run)",
+                                 s_crash, s_crash_len) == 0) {
+            s_crash_len = 0;
+            s_report_sent = 1;
+        }
+    }
+}
+
 static u32 CheckThread(void* unused)
 {
     u8* body = NULL;
@@ -254,11 +277,13 @@ static u32 CheckThread(void* unused)
     if (so_https_get(API_URL, "application/vnd.github+json", USER_AGENT, 1u << 20, &body, &len, NULL, NULL, error,
                      sizeof(error)) < 0)
     {
+        send_previous_run();
         failed(error);
         return 0;
     }
     if (read_release((const char*) body, len) < 0) {
         free(body);
+        send_previous_run();
         failed("Missing or invalid release ZIP or SHA-256");
         return 0;
     }
@@ -267,15 +292,7 @@ static u32 CheckThread(void* unused)
            (unsigned) (so_time_ms() - start - net_ms), s_version);
     s_state = so_version_newer(s_version, MELEE_WII_VERSION) ? UPDATE_AVAILABLE : UPDATE_NONE;
     /* each start's log: shows this Wii reaches the collector, and its network */
-    if (s_crash_len > 0) {
-        if (so_logsend_post_text(strstr(s_crash, "crash:") != NULL         ? "crash report (last run)"
-                                 : strstr(s_crash, "no new frame") != NULL ? "freeze report (last run)"
-                                                                           : "online run (last run)",
-                                 s_crash, s_crash_len) == 0) {
-            s_report_sent = 1;
-        }
-        s_crash_len = 0;
-    }
+    send_previous_run();
     so_logsend_trigger("launcher start");
     return 0;
 }

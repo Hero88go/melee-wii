@@ -712,7 +712,7 @@ static void note_piece(const Seg* g)
 
 static void log_regions(void)
 {
-    char text[400];
+    char text[400] = {0};
     int used = 0;
     u32 n = s_stats.captures ? s_stats.captures : 1;
     unsigned int ga[8], gl[8];

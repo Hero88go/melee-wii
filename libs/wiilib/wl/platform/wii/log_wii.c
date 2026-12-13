@@ -23,9 +23,16 @@ static mutex_t g_write_mutex = LWP_MUTEX_NULL;
 static lwp_t g_thread = LWP_THREAD_NULL;
 static uint8_t g_stack[8 * 1024] __attribute__((aligned(32)));
 
+/* Optional network diagnostics. Never recurse into logging or touch the card. */
+void wl_fault_line(const char *line) __attribute__((weak));
+
 static void sink(void *user, WlLogLevel level, const char *tag, const char *line) {
     static const char letters[] = "EWID";
     (void)user;
+    if (wl_fault_line && (line[0] == 'c' || line[0] == 's') && tag && !strcmp(tag, "melee") &&
+        (!strncmp(line, "crash: ", 7) || !strncmp(line, "stall: ", 7))) {
+        wl_fault_line(line);
+    }
     char text[600];
     int n = snprintf(text, sizeof text, "[%c][%s] %s", letters[level], tag, line);
     if (n < 0) {

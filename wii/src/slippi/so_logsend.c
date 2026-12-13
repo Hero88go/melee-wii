@@ -137,6 +137,23 @@ static void send_current(const char *reason, u32 ticket)
 		else if (!defer_background_report(reason) && post_buf(addr, 0, header, head, body, len) == 0)
 			how = 2;
 	}
+	/* owner 12-13: every game's log arrives. A game-over upload the network refused (a Wii whose
+	 * TLS kept failing as the next search began) keeps this snapshot and tries again between matches,
+	 * every 20 s for up to 10 minutes. Never during a match; a newer send or a fault takes over. */
+	if (how == 0 && !strncmp(reason, "online game over", 16)) {
+		so_log("logsend: %u bytes of log NOT sent yet, retrying between matches", (unsigned)len);
+		for (int wait = 1; wait <= 120 && how == 0; wait++) {
+			so_sleep_us(5000000);
+			if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) != ticket)
+				return;
+			if ((melee_wii_match_active && melee_wii_match_active()) || wait % 4)
+				continue;
+			if (post_buf(addr, 1, header, head, body, len) == 0)
+				how = 1;
+			else if (post_buf(addr, 0, header, head, body, len) == 0)
+				how = 2;
+		}
+	}
 	so_log("logsend: %u bytes of log %s", (unsigned)len, how == 1 ? "sent (TLS)" : how == 2 ? "sent (plain)" : "NOT sent");
 }
 

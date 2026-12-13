@@ -1,0 +1,8 @@
+file(GLOB sources CONFIGURE_DEPENDS lwip/core/*.c lwip/ipv4/*.c lwip/netif/*.c)
+add_library(mu_usb_lan OBJECT ${sources} ax88179.c detect.c drv_ax88179.c drv_rtl815x.c runtime.c sockets.c)
+target_include_directories(mu_usb_lan PRIVATE . lwip/include ../slippi/shim ../slippi)
+target_compile_options(mu_usb_lan PRIVATE -std=gnu99 -O2 -G0 -Wall -Wno-unused-function)
+target_sources(melee PRIVATE $<TARGET_OBJECTS:mu_usb_lan>)
+foreach(fn init socket bind connect listen accept poll setsockopt send sendto recv recvfrom close gethostip gethostbyname get_mac_address)
+    target_link_options(melee PRIVATE "-Wl,--wrap=net_${fn}")
+endforeach()

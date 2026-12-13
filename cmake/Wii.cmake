@@ -442,3 +442,7 @@ if(MELEE_ORIG_CODE)
         COMMAND Python3::Interpreter "${_loader_image}" "${CMAKE_BINARY_DIR}/melee.dol"
         VERBATIM)
 endif()
+option(MU_USB_LAN "Experimental native Realtek and ASIX USB network drivers" ON)
+if(MU_USB_LAN)
+    add_subdirectory("${_melee_root}/wii/src/usb_lan" "${CMAKE_BINARY_DIR}/usb_lan")
+endif()

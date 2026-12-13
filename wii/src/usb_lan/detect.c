@@ -228,6 +228,15 @@ int mu_detect(RtlNetHandoff *h)
 			}
 			if (known)
 				break;
+			/* Nintendo's own Wii LAN adapter (ASIX AX88772, 0b95:7720): IOS drives it; no need to wait
+			 * for another adapter (12-13: 1.5 s of every start on a Wii that has one) */
+			for (i = 0; i < count; i++)
+				if (list[i].vid == 0x0b95 && list[i].pid == 0x7720)
+					break;
+			if (i < count && !round) {
+				gprintf("rtlnet: the Wii LAN adapter (0b95:7720): IOS networking\r\n");
+				return -1;
+			}
 			/* A list that has devices but none we know won't grow one: don't
 			 * keep everyone else waiting for the full time. */
 			if (round ? waited >= WAIT_AGAIN_MS

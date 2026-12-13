@@ -376,8 +376,23 @@ static int raw_import(const char* raw_path, const char* dir, int* skipped_20xx)
         snprintf(path, sizeof path, "%s/01-GALE-%s.gci", dir, name);
         FILE* out = fopen(path, "rb");
         if (out != NULL) {
+            /* (12-13: MU had made a fresh save before the player's Nintendont card arrived) a save
+             * that is there stays, unless the card's copy was saved later: then the card's is used
+             * and the one that was there is kept beside it, as .before-raw */
+            unsigned char have[0x40];
+            int newer = fread(have, 1, sizeof have, out) == sizeof have &&
+                        ((unsigned) raw_be16(e + 0x28) << 16 | raw_be16(e + 0x2A)) >
+                            ((unsigned) raw_be16(have + 0x28) << 16 | raw_be16(have + 0x2A));
             fclose(out);
-            continue; /* (never over a save that is there) */
+            if (!newer) {
+                continue;
+            }
+            char kept[176];
+            snprintf(kept, sizeof kept, "%s.before-raw", path);
+            remove(kept);
+            if (rename(path, kept) != 0) {
+                continue;
+            }
         }
         unsigned char* data = malloc((size_t) len * RAW_BLOCK);
         unsigned blk = start, n = 0;

@@ -19,3 +19,4 @@ The published source uses example identifiers in place of the team's account cod
 
 Captain Falcon uses stock costumes online while a freeze is investigated. Under heavy rollback, the game can miss submissions. Direct disc play, disc copying and additional LAN drivers are still in testing and are outside this release.
 
+[Original decompilation project README](.github/UPSTREAM.md)

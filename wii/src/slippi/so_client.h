@@ -54,6 +54,12 @@ int so_client_switch_provider(int provider);
  * results as so_client_switch_provider. */
 int so_client_unranked_provider(void);
 int so_client_set_unranked(int provider);
+/* The Online menu's Doubles rows (YouGame's page): 1 makes the codeset's Unranked select search YouGame
+ * Doubles (a Teams search); 0 for every other row. so_client_doubles: the flag. */
+int so_client_set_doubles(int on);
+int so_client_doubles(void);
+/* the search the game asked for last (after so_client_find_match), -1 none */
+int so_client_search_mode(void);
 
 /* True when Melee should run Slippi's online codeset (through Slippi's
  * bootloader, served by the EXI device) instead of the console codeset: an

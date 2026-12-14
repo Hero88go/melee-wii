@@ -133,7 +133,8 @@ static const u8 PAGE_SHOW[2][OPTS] = {
 static const u8 PAGE_DOES[2][OPTS] = {
     /* Slippi */ { OPT_RANKED, OPT_UNRANKED, OPT_DIRECT, OPT_TEAMS, OPT_PARTY },
     /* YouGame: Ranked is the codeset's own Ranked (its GameSetup between games), as Melee Unlocked's */
-    /* YouGame */ { OPT_RANKED, OPT_UNRANKED, OPT_TEAMS, OPT_DIRECT, OPT_PARTY },
+    /* YouGame: Doubles is the codeset's Unranked select searching YouGame Doubles (so_client_set_doubles) */
+    /* YouGame */ { OPT_RANKED, OPT_UNRANKED, OPT_UNRANKED, OPT_DIRECT, OPT_PARTY },
 };
 static const u8 PAGE_LOCK[2] = { 0x01, 0x00 }; /* mn_80229938's mask: Slippi's page has no Ranked */
 /* Z: the option the cursor goes to on the other page, Melee Unlocked's
@@ -213,7 +214,9 @@ static int row_locked(int page, int opt)
 {
     int does = PAGE_DOES[page][opt];
     if (PAGE_SHOW[page][opt] == SHOW_RANKED)
-        return page != 1 || s_ranked_doubles; /* YouGame Ranked plays; Ranked Doubles not yet */
+        return page != 1; /* YouGame Ranked and Ranked Doubles play */
+    if (PAGE_SHOW[page][opt] == SHOW_DOUBLES)
+        return 0; /* YouGame Doubles plays (the Unranked select, a 2v2 search) */
     return does == OPT_RANKED || does == OPT_TEAMS || does == OPT_PARTY;
 }
 
@@ -234,9 +237,9 @@ static const char* row_notice(int page, int opt)
 static const char* row_words(int page, int opt)
 {
     switch (PAGE_SHOW[page][opt]) {
-    case SHOW_RANKED: return s_ranked_doubles ? "Ranked 2v2, alone or with a friend." : "Best of 3 for your YouGame rank.";
+    case SHOW_RANKED: return s_ranked_doubles ? "2v2 with players YouGame finds." : "Best of 3 for your YouGame rank.";
     case SHOW_FRIENDS: return "Play a friend by code.";
-    case SHOW_DOUBLES: return "Play 2v2, alone or with a friend.";
+    case SHOW_DOUBLES: return "Play 2v2 with players YouGame finds.";
     case SHOW_SQUAD: return "Play with 4 fighters each.";
     default: return NULL;
     }
@@ -1198,8 +1201,20 @@ void melee_wii_online_switch_frame(void)
             MAIN_MENU_COOLDOWN = 2; /* the screen's own code is not to see the button */
             lbAudioAx_80024030(0);
             notice(row_notice(page, opt));
-        } else if (PAGE_DOES[page][opt] != opt) {
-            MAIN_MENU_HOVERED = PAGE_DOES[page][opt]; /* Friends and Doubles: their option's press */
+        } else {
+            /* Doubles, or Ranked's slider on Ranked Doubles: the Unranked select searches YouGame Doubles
+             * (Melee Unlocked's Doubles row; its Ranked Doubles searches the same casual 2v2, as its
+             * Doubles home is never ranked) */
+            int doubles = page == 1 && (PAGE_SHOW[page][opt] == SHOW_DOUBLES ||
+                                        (PAGE_SHOW[page][opt] == SHOW_RANKED && s_ranked_doubles));
+            so_wii_set_doubles(doubles);
+            if (doubles) {
+                MAIN_MENU_HOVERED = OPT_UNRANKED;
+                OSReport("online: %s: the Unranked select searches YouGame Doubles\n",
+                         PAGE_SHOW[page][opt] == SHOW_RANKED ? "Ranked Doubles" : "Doubles");
+            } else if (PAGE_DOES[page][opt] != opt) {
+                MAIN_MENU_HOVERED = PAGE_DOES[page][opt]; /* Friends: its option's press */
+            }
         }
     }
     paint(page, unranked);

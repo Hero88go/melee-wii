@@ -38,13 +38,16 @@ typedef struct {
 	u8 txid[12];
 	/* the punch */
 	SoYgwsPeer peer;
-	u32 cand_addr[2];
-	u16 cand_port[2];
-	const char *cand_kind[2];
-	int cand_count;
-	int found, acked;
-	u32 chosen_addr;
-	u16 chosen_port;
+	/* each other seat (1v1: one; Doubles: three): its addresses, then the one that answered */
+	struct {
+		u32 cand_addr[2];
+		u16 cand_port[2];
+		const char *cand_kind[2];
+		int cand_count;
+		int found, acked;
+		u32 chosen_addr;
+		u16 chosen_port;
+	} o[SO_YGWS_PEERS];
 	u32 punch_start, probe_at, done_at, relay_at;
 	int signin_shown;
 	int kept;	/* stopped while signing in: the session carries on */
@@ -52,6 +55,20 @@ typedef struct {
 
 static Yg *ygp;
 #define yg (*ygp)
+static int s_pick_ch = 2, s_pick_color;	/* Doubles: the fighter this player picked (so_yg_doubles_pick) */
+
+void so_yg_doubles_pick(int ch, int color)
+{
+	if (ch >= 0 && ch <= 25 && color >= 0 && color <= 5) {
+		s_pick_ch = ch;
+		s_pick_color = color;
+	}
+}
+
+const SoYgdPlan *so_yg_doubles_plan(void)
+{
+	return ygp && yg.state == SO_MM_MATCHED && yg.peer.doubles && yg.peer.plan.ok ? &yg.peer.plan : NULL;
+}
 
 static void fail(const char *text)
 {
@@ -157,36 +174,43 @@ static void poll_stun(void)
 	yg.stun_try++;
 }
 
-static void add_candidate(u32 addr, u16 port, const char *kind)
+static void add_candidate(int k, u32 addr, u16 port, const char *kind)
 {
 	int i;
-	if (!addr || !port || yg.cand_count >= 2)
+	if (!addr || !port || yg.o[k].cand_count >= 2)
 		return;
-	for (i = 0; i < yg.cand_count; i++)
-		if (yg.cand_addr[i] == addr && yg.cand_port[i] == port)
+	for (i = 0; i < yg.o[k].cand_count; i++)
+		if (yg.o[k].cand_addr[i] == addr && yg.o[k].cand_port[i] == port)
 			return;
-	yg.cand_addr[yg.cand_count] = addr;
-	yg.cand_port[yg.cand_count] = port;
-	yg.cand_kind[yg.cand_count] = kind;
-	yg.cand_count++;
+	yg.o[k].cand_addr[yg.o[k].cand_count] = addr;
+	yg.o[k].cand_port[yg.o[k].cand_count] = port;
+	yg.o[k].cand_kind[yg.o[k].cand_count] = kind;
+	yg.o[k].cand_count++;
 }
 
 static void begin_punch(void)
 {
+	int k;
 	if (so_ygws_take_peer(&yg.peer) < 0) {
 		fail("The YouGame room lost the opponent");
 		return;
 	}
-	yg.cand_count = 0;
-	add_candidate(yg.peer.peer.lan_addr, yg.peer.peer.lan_port, "lan");
-	add_candidate(yg.peer.peer.ext_addr, yg.peer.peer.ext_port, "ext");
-	yg.found = yg.acked = 0;
+	if (yg.peer.count < 1 || yg.peer.count > SO_YGWS_PEERS) {
+		fail("The YouGame room named no opponent");
+		return;
+	}
+	memset(yg.o, 0, sizeof(yg.o));
+	for (k = 0; k < yg.peer.count; k++) {
+		add_candidate(k, yg.peer.cands[k].lan_addr, yg.peer.cands[k].lan_port, "lan");
+		add_candidate(k, yg.peer.cands[k].ext_addr, yg.peer.cands[k].ext_port, "ext");
+		so_log("yg: punch: player %d, %d address(es)", yg.peer.others[k].slot + 1, yg.o[k].cand_count);
+	}
 	yg.punch_start = so_time_ms();
 	yg.probe_at = 0;
 	yg.done_at = 0;
 	yg.phase = PH_PUNCH;
-	so_log("yg: punch: we are player %d, the opponent player %d, %d address(es)", yg.peer.my_slot + 1,
-		yg.peer.them.slot + 1, yg.cand_count);
+	so_log("yg: punch: we are player %d, %d other player%s", yg.peer.my_slot + 1, yg.peer.count,
+		yg.peer.count == 1 ? "" : "s");
 	SO_PHASE("yg punch");
 }
 
@@ -200,11 +224,11 @@ static void send_probe(u32 addr, u16 port, u8 type)
 static void fill_result(void)
 {
 	SoMatchResult *r = &yg.result;
-	int me = yg.peer.my_slot, them = yg.peer.them.slot;
+	int me = yg.peer.my_slot, k;
 	SoMmPlayer *pl;
 	memset(r, 0, sizeof(*r));
 	strlcpy(r->match_id, yg.peer.match, sizeof(r->match_id));
-	r->player_count = 2;
+	r->player_count = (u8)(1 + yg.peer.count);
 	r->local_player_index = (u8)me;
 	r->is_host = me == 0;	/* seat 0 decides, as in Melee Unlocked */
 	pl = &r->players[me];
@@ -212,14 +236,31 @@ static void fill_result(void)
 	pl->is_local = 1;
 	strlcpy(pl->uid, yg.peer.me.id, sizeof(pl->uid));
 	strlcpy(pl->display_name, yg.peer.my_name[0] ? yg.peer.my_name : yg.peer.me.name, sizeof(pl->display_name));
-	pl = &r->players[them];
-	pl->port = (u8)(them + 1);
-	strlcpy(pl->uid, yg.peer.them.id, sizeof(pl->uid));
-	strlcpy(pl->display_name, yg.peer.them.name, sizeof(pl->display_name));
-	strlcpy(pl->connect_code, yg.peer.peer.code, sizeof(pl->connect_code));
-	pl->addr = yg.chosen_addr;
-	pl->udp_port = yg.chosen_port;
+	for (k = 0; k < yg.peer.count; k++) {
+		int them = yg.peer.others[k].slot;
+		if (them < 0 || them >= SO_MAX_PLAYERS)
+			continue;
+		pl = &r->players[them];
+		pl->port = (u8)(them + 1);
+		strlcpy(pl->uid, yg.peer.others[k].id, sizeof(pl->uid));
+		strlcpy(pl->display_name, yg.peer.others[k].name, sizeof(pl->display_name));
+		strlcpy(pl->connect_code, yg.peer.cands[k].code, sizeof(pl->connect_code));
+		pl->addr = yg.o[k].chosen_addr;
+		pl->udp_port = yg.o[k].chosen_port;
+	}
 	/* (stage_count 0: Slippi's default stages, so_exi.c) */
+}
+
+static int peer_of(u32 addr, u16 port, int *cand)
+{
+	int k, i;
+	for (k = 0; k < yg.peer.count; k++)
+		for (i = 0; i < yg.o[k].cand_count; i++)
+			if (yg.o[k].cand_addr[i] == addr && yg.o[k].cand_port[i] == port) {
+				*cand = i;
+				return k;
+			}
+	return -1;
 }
 
 static void poll_punch(void)
@@ -227,41 +268,39 @@ static void poll_punch(void)
 	u8 buf[SO_DATAGRAM_MAX];
 	u32 addr, now;
 	u16 port;
-	int n, i;
+	int n, i, k, done;
 	while ((n = so_socket_receive(&addr, &port, buf, sizeof(buf), NULL)) > 0) {
 		u8 type, player;
 		u64 token;
-		int known = 0;
-		/* only from an address the opponent published, before any read */
-		for (i = 0; i < yg.cand_count; i++)
-			if (yg.cand_addr[i] == addr && yg.cand_port[i] == port)
-				known = 1;
-		if (!known || so_yg_probe_parse(buf, (u32)n, &type, &token, &player) < 0)
+		/* only from an address a seat published, before any read */
+		if ((k = peer_of(addr, port, &i)) < 0 || so_yg_probe_parse(buf, (u32)n, &type, &token, &player) < 0)
 			continue;
-		if (player != yg.peer.them.slot + 1 || token != yg.peer.peer.token)
+		if (player != yg.peer.others[k].slot + 1 || token != yg.peer.cands[k].token)
 			continue;
-		if (!yg.found) {
-			yg.found = 1;
-			yg.chosen_addr = addr;
-			yg.chosen_port = port;
-			for (i = 0; i < yg.cand_count; i++)
-				if (yg.cand_addr[i] == addr && yg.cand_port[i] == port)
-					so_log("yg: the opponent answered after %u ms via %s",
-						(unsigned)(so_time_ms() - yg.punch_start), yg.cand_kind[i]);
+		if (!yg.o[k].found) {
+			yg.o[k].found = 1;
+			yg.o[k].chosen_addr = addr;
+			yg.o[k].chosen_port = port;
+			so_log("yg: player %d answered after %u ms via %s", yg.peer.others[k].slot + 1,
+				(unsigned)(so_time_ms() - yg.punch_start), yg.o[k].cand_kind[i]);
 		}
 		if (type == SO_YG_PROBE)
 			send_probe(addr, port, SO_YG_ACK);
 		else
-			yg.acked = 1;
+			yg.o[k].acked = 1;
 	}
 	now = so_time_ms();
-	if (yg.found && yg.acked && !yg.done_at)
+	done = 1;
+	for (k = 0; k < yg.peer.count; k++)
+		if (!yg.o[k].found || !yg.o[k].acked)
+			done = 0;
+	if (done && !yg.done_at)
 		yg.done_at = now;
 	if (yg.done_at && now - yg.done_at > PUNCH_TAIL_MS) {
 		const char *via = "other";
-		for (i = 0; i < yg.cand_count; i++)
-			if (yg.cand_addr[i] == yg.chosen_addr && yg.cand_port[i] == yg.chosen_port)
-				via = yg.cand_kind[i];
+		for (i = 0; i < yg.o[0].cand_count; i++)
+			if (yg.o[0].cand_addr[i] == yg.o[0].chosen_addr && yg.o[0].cand_port[i] == yg.o[0].chosen_port)
+				via = yg.o[0].cand_kind[i];
 		so_ygws_report(1, via, now - yg.punch_start);
 		fill_result();
 		/* the probes' tail must not reach netplay */
@@ -273,10 +312,11 @@ static void poll_punch(void)
 		return;
 	}
 	if (!yg.done_at && now - yg.punch_start > PUNCH_MS) {
-		so_log("yg: connect failed after %u ms: heard %s, acked %s", (unsigned)(now - yg.punch_start),
-			yg.found ? "yes" : "no", yg.acked ? "yes" : "no");
+		for (k = 0; k < yg.peer.count; k++)
+			so_log("yg: connect failed after %u ms: player %d heard %s, acked %s", (unsigned)(now - yg.punch_start),
+				yg.peer.others[k].slot + 1, yg.o[k].found ? "yes" : "no", yg.o[k].acked ? "yes" : "no");
 		so_ygws_report(0, "none", now - yg.punch_start);
-		/* as Melee Unlocked: both seats agree, then the room relays */
+		/* as Melee Unlocked: every seat agrees, then the room relays */
 		so_ygws_relay_agree();
 		yg.relay_at = now;
 		yg.phase = PH_RELAY;
@@ -284,21 +324,25 @@ static void poll_punch(void)
 		return;
 	}
 	if (now - yg.probe_at >= PROBE_EVERY_MS) {
-		if (yg.found)
-			send_probe(yg.chosen_addr, yg.chosen_port, SO_YG_PROBE);
-		else
-			for (i = 0; i < yg.cand_count; i++)
-				send_probe(yg.cand_addr[i], yg.cand_port[i], SO_YG_PROBE);
+		for (k = 0; k < yg.peer.count; k++) {
+			if (yg.o[k].found)
+				send_probe(yg.o[k].chosen_addr, yg.o[k].chosen_port, SO_YG_PROBE);
+			else
+				for (i = 0; i < yg.o[k].cand_count; i++)
+					send_probe(yg.o[k].cand_addr[i], yg.o[k].cand_port[i], SO_YG_PROBE);
+		}
 		yg.probe_at = now;
 	}
 }
 
 static void poll_relay(void)
 {
-	int st = so_ygws_relay_state();
+	int st = so_ygws_relay_state(), k;
 	if (st == 1) {
-		yg.chosen_addr = SO_RELAY_NET | (u32)(yg.peer.them.slot + 1);
-		yg.chosen_port = SO_RELAY_PORT;
+		for (k = 0; k < yg.peer.count; k++) {
+			yg.o[k].chosen_addr = SO_RELAY_NET | (u32)(yg.peer.others[k].slot + 1);
+			yg.o[k].chosen_port = SO_RELAY_PORT;
+		}
 		fill_result();
 		so_socket_flush();	/* the punch's leftovers */
 		so_log("yg: matched over the room relay (%s): we are port %d", yg.result.match_id, yg.peer.my_slot + 1);
@@ -441,8 +485,16 @@ int so_yg_start(const SoConfig *config, const SoSearch *search, const SoMmServer
 			fail("YouGame Direct needs a code of letters, numbers and #");
 			return 0;
 		}
+	} else if (search->mode == SO_MODE_TEAMS) {
+		/* Doubles (so_yg_dbl.h): a home of this player's own, held in mode doubles, then its search */
+		u8 code[12];
+		yg.params.doubles = 1;
+		so_entropy_bytes(code, sizeof(code));
+		so_ygd_room_code(code, yg.params.home);
+		yg.params.pick_ch = s_pick_ch;
+		yg.params.pick_color = s_pick_color;
 	} else if (search->mode != SO_MODE_UNRANKED && search->mode != SO_MODE_RANKED) {
-		fail("YouGame plays Ranked, Unranked and Direct for now");
+		fail("YouGame plays Ranked, Unranked, Doubles and Direct for now");
 		return 0;
 	}
 	do
@@ -467,7 +519,7 @@ int so_yg_start(const SoConfig *config, const SoSearch *search, const SoMmServer
 		so_format_ipv4(local, ip, sizeof(ip));
 		so_snprintf(yg.params.lan, sizeof(yg.params.lan), "%s:%u", ip, (unsigned)port);
 	}
-	so_log("yg: searching (%s) from port %u", yg.params.ranked ? "ranked" : search->mode == SO_MODE_DIRECT ? "direct" : "unranked",
+	so_log("yg: searching (%s) from port %u", yg.params.ranked ? "ranked" : yg.params.doubles ? "doubles" : search->mode == SO_MODE_DIRECT ? "direct" : "unranked",
 		(unsigned)port);
 	SO_PHASE("yg stun");
 	yg.phase = PH_STUN;

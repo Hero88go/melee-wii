@@ -591,6 +591,11 @@ int so_wii_unranked_provider(void)
     return so_client_unranked_provider();
 }
 
+int so_wii_set_doubles(int on)
+{
+    return so_client_set_doubles(on);
+}
+
 int so_wii_set_unranked(int provider)
 {
     if (s_settings == NULL || !s_settings->online)

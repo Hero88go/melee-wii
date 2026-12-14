@@ -18,6 +18,9 @@
 #define SO_MU_CAPS_EARLY 0x01	/* build caps: takes early inputs */
 #define SO_MU_MSG_CHAT 0xEC
 #define SO_MU_MSG_VOICE 0xED
+#define SO_MU_MSG_SETUP_HASH 0xE6	/* mu_setup_hash.h: 'M' 'U' 'H' 1, port, inputs, setup (u64 big-endian) */
+#define SO_MU_CAPS3_SETUP_HASH 0x08	/* caps3: sends 0xE6 and waits for the others' (slippi_net.cpp: caps3 0x08 is MU_SETUP_HASH_CAP) */
+#define SO_MU_CAPS2_FRIENDS_LOBBY 0x01	/* caps2: plays the Friends lobby's frozen setup (mu_friends_lobby.h) */
 
 /* the build's first capability byte: bit 3, a ranked rules digest follows */
 #define SO_MU_CAPS_RULES_DIGEST 0x08

@@ -76,6 +76,7 @@ static u8 s_provider;
 static char s_yg_build[64];
 static u8 s_have_account;	/* user.json loaded: Slippi's matchmaking can be used */
 static u8 s_page;	/* the Online Play page (Z): SO_PROVIDER_* */
+static s8 s_doubles;	/* the Online menu chose Doubles (or Ranked Doubles): Unranked's select searches YouGame Doubles */
 static s8 s_unranked = -1;	/* Unranked's slider: SO_PROVIDER_* (Both too), or -1 the page's */
 /* Both Unranked (so_dual.h): this search is the two services' */
 static u8 s_dual_on;
@@ -420,7 +421,7 @@ static void dual_step(void)
 		return;
 	}
 	s_dual_on = 0;
-	if (so_np_start(&c.match, c.port, &c.config) < 0)
+	if ((so_np_doubles_next(yougame() && so_yg_doubles_plan() != NULL), so_np_start(&c.match, c.port, &c.config)) < 0)
 		set_error("Failed to start netplay");
 	else
 		set_state(SO_CLIENT_CONNECTING);
@@ -441,7 +442,7 @@ static void step(void)
 				set_error(so_yg_error());
 			} else if (so_yg_state() == SO_MM_MATCHED) {
 				c.match = *so_yg_result();
-				if (so_np_start(&c.match, c.port, &c.config) < 0)
+				if ((so_np_doubles_next(yougame() && so_yg_doubles_plan() != NULL), so_np_start(&c.match, c.port, &c.config)) < 0)
 					set_error("Failed to start netplay");
 				else
 					set_state(SO_CLIENT_CONNECTING);
@@ -454,7 +455,7 @@ static void step(void)
 		} else if (so_mm_state() == SO_MM_MATCHED) {
 			c.match = *so_mm_result();
 			so_mm_stop();
-			if (so_np_start(&c.match, c.port, &c.config) < 0)
+			if ((so_np_doubles_next(yougame() && so_yg_doubles_plan() != NULL), so_np_start(&c.match, c.port, &c.config)) < 0)
 				set_error("Failed to start netplay");
 			else
 				set_state(SO_CLIENT_CONNECTING);
@@ -780,9 +781,43 @@ const SoUser *so_client_user(void)
 	return &c.user;
 }
 
-void so_client_find_match(const SoSearch *search)
+int so_client_set_doubles(int on)
 {
 	so_mutex_lock(&c.lock);
+	if (s_doubles != (on ? 1 : 0))
+		so_log("client: the Online menu chose %s", on ? "Doubles" : "a 1v1 row");
+	s_doubles = on ? 1 : 0;
+	so_mutex_unlock(&c.lock);
+	return 0;
+}
+
+int so_client_doubles(void)
+{
+	return s_doubles;
+}
+
+int so_client_search_mode(void)
+{
+	int mode;
+	so_mutex_lock(&c.lock);
+	mode = c.search_requested || c.state != SO_CLIENT_IDLE ? c.search.mode : -1;
+	so_mutex_unlock(&c.lock);
+	return mode;
+}
+
+void so_client_find_match(const SoSearch *asked)
+{
+	SoSearch doubles;
+	const SoSearch *search = asked;
+	so_mutex_lock(&c.lock);
+	/* Doubles (YouGame's page): the codeset's Unranked select, played as Melee Unlocked's Doubles row
+	 * (so_yg_dbl.h) on the Teams mode's 4-player match */
+	if (s_doubles && asked->mode == SO_MODE_UNRANKED && s_page == SO_PROVIDER_YOUGAME_ID) {
+		doubles = *asked;
+		doubles.mode = SO_MODE_TEAMS;
+		doubles.connect_code_len = 0;
+		search = &doubles;
+	}
 	c.game_asked = 1;
 	if (c.state != SO_CLIENT_OFF && search->mode == SO_MODE_RANKED && s_page != SO_PROVIDER_YOUGAME_ID) {
 		/* Slippi's Ranked is Slippi's protected mode: not on the Wii. The menu
@@ -792,7 +827,7 @@ void so_client_find_match(const SoSearch *search)
 		c.cancel_requested = 1;
 		c.search_requested = 0;
 		set_error("Ranked is not available on the Wii");
-	} else if (c.state != SO_CLIENT_OFF && (search->mode == SO_MODE_TEAMS || search->mode == SO_MODE_PARTY)) {
+	} else if (c.state != SO_CLIENT_OFF && ((search->mode == SO_MODE_TEAMS && search == asked) || search->mode == SO_MODE_PARTY)) {
 		/* Not supported yet: 3- and 4-player games are untested on the Wii.
 		 * The menu hides them as it does Ranked; this is the backstop. */
 		so_log("client: %s is not available on the Wii yet", search->mode == SO_MODE_TEAMS ? "Teams" : "Party");
@@ -819,7 +854,12 @@ void so_client_find_match(const SoSearch *search)
 		int slider = s_unranked;
 		s_dual_on = !ranked && search->mode == SO_MODE_UNRANKED && slider == SO_PROVIDER_BOTH_ID && s_have_account;
 		/* (Both: Slippi's search first, YouGame's from so_dual) */
-		c.config.provider = ranked ? SO_PROVIDER_YOUGAME : s_dual_on ? SO_PROVIDER_SLIPPI
+		if (search->mode == SO_MODE_TEAMS) {
+			/* YouGame Doubles only: never Slippi's or Both */
+			s_dual_on = 0;
+			so_log("client: YouGame Doubles (2v2)");
+		}
+		c.config.provider = ranked || search->mode == SO_MODE_TEAMS ? SO_PROVIDER_YOUGAME : s_dual_on ? SO_PROVIDER_SLIPPI
 				  : search->mode == SO_MODE_UNRANKED && slider >= 0 ? (u8)slider : s_page;
 		c.config.yg_ranked = (u8)ranked;
 		if (ranked)

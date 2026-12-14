@@ -29,7 +29,7 @@
  * of 16 (Dolphin's takes either). */
 #define IOS_SOCKADDR_LEN 8
 
-#define RX_SLOTS 32
+#define RX_SLOTS 128 /* (1.2.54: 32 filled up with three opponents) */
 #define TX_SLOTS 16
 
 typedef struct {
@@ -269,7 +269,10 @@ static void receive_one(void)
     }
     so_mutex_lock(&s_rx_lock);
     if (s_rx_head - s_rx_tail >= RX_SLOTS) {
-        s_stats.receive_dropped++;
+        u32 d = ++s_stats.receive_dropped;
+        if (d == 1 || d == 10 || d == 100 || d == 1000 || d % 10000 == 0) {
+            so_log("socket: the receive queue was full: %u datagram(s) dropped so far", (unsigned) d);
+        }
     } else {
         RxSlot* slot = &s_rx[s_rx_head % RX_SLOTS];
         slot->addr = ntohl(from.sin_addr.s_addr);

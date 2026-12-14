@@ -46,6 +46,11 @@ int main(int argc, char **argv)
 	search.mode = SO_MODE_UNRANKED;
 	if (argc > 5 && !strcmp(argv[4], "ranked"))
 		search.mode = SO_MODE_RANKED;
+	/* Doubles (so_yg_dbl.h): the home, its search, the match room's setup, then a punch to each other seat */
+	if (argc > 4 && !strcmp(argv[4], "doubles")) {
+		search.mode = SO_MODE_TEAMS;
+		so_yg_doubles_pick(argc > 5 ? atoi(argv[5]) : 2, 0);
+	}
 	if (argc > 5 && !strcmp(argv[4], "direct")) {
 		/* the code as the game hands it over: full-width Shift-JIS */
 		const char *c = argv[5];
@@ -75,6 +80,58 @@ int main(int argc, char **argv)
 			}
 			printf("[%u] ERROR: %s\n", port, so_yg_error());
 			return 1;
+		}
+		if (so_yg_state() == SO_MM_MATCHED && search.mode == SO_MODE_TEAMS) {
+			/* every other port: 20 numbered pings each, answered over the punched path */
+			const SoMatchResult *r = so_yg_result();
+			const SoYgdPlan *plan = so_yg_doubles_plan();
+			u32 got[SO_MAX_PLAYERS] = {0}, sent = 0, last = 0, t0 = so_time_ms();
+			int i, ok = 1;
+			printf("[%u] MATCHED doubles match=%s me=port%d of %d host=%d stage=%d\n", port, r->match_id,
+				r->local_player_index + 1, r->player_count, r->is_host, plan ? plan->stage : -1);
+			for (i = 0; plan && i < plan->ports; i++)
+				printf("[%u] port %d: %s team %d char %d%s\n", port, i + 1, plan->port[i].id, plan->port[i].team,
+					plan->port[i].ch, i == r->local_player_index ? " (me)" : "");
+			while (so_time_ms() - t0 < 4000) {
+				u8 b[16];
+				u32 a;
+				u16 p;
+				int n;
+				if (sent < 20 && so_time_ms() - last >= 20) {
+					for (i = 0; i < r->player_count; i++) {
+						if (i == r->local_player_index)
+							continue;
+						b[0] = 'P';
+						b[1] = (u8)r->local_player_index;
+						so_socket_send(r->players[i].addr, r->players[i].udp_port, b, 2);
+					}
+					sent++;
+					last = so_time_ms();
+				}
+				so_sleep_us(2000);
+				while ((n = so_socket_receive(&a, &p, b, sizeof(b), NULL)) > 0) {
+					if (b[0] == 'P' && n == 2) {
+						b[0] = 'R';
+						b[1] = (u8)r->local_player_index;
+						so_socket_send(a, p, b, 2);
+					} else if (b[0] == 'R' && n == 2 && b[1] < SO_MAX_PLAYERS) {
+						got[b[1]]++;
+					}
+				}
+			}
+			for (i = 0; i < r->player_count; i++) {
+				char ip[16];
+				if (i == r->local_player_index)
+					continue;
+				so_format_ipv4(r->players[i].addr, ip, sizeof(ip));
+				printf("[%u] port %d at %s:%u: %u/20 pongs\n", port, i + 1, ip, (unsigned)r->players[i].udp_port, got[i]);
+				if (got[i] < 18)
+					ok = 0;
+			}
+			printf("[%u] doubles path: %s\n", port, ok ? "ok" : "FAIL");
+			so_yg_stop();
+			so_sleep_us(500000);
+			return ok ? 0 : 1;
 		}
 		if (so_yg_state() == SO_MM_MATCHED) {
 			const SoMatchResult *r = so_yg_result();

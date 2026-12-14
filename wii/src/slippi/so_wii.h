@@ -55,6 +55,8 @@ int so_wii_switch_provider(int provider);
  * so_wii_switch_provider's results) */
 int so_wii_unranked_provider(void);
 int so_wii_set_unranked(int provider);
+/* The Online menu: 1 for its Doubles rows (YouGame Doubles from the Unranked select), 0 for the others */
+int so_wii_set_doubles(int on);
 /* The Online Play screen's line for the service in use ("YouGame Online
  * Z: Slippi"); after a refused switch, why */
 void so_wii_provider_hint(int refused, char* out, int size);

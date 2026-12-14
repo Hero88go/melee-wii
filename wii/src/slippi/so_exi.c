@@ -1271,6 +1271,8 @@ static int check_rules(int remotes)
 	int i, others_ok = 1;
 	if (!fixed_rules(x.mode) && x.mode != SO_MODE_TEAMS)
 		return 0;
+	if (so_yg_doubles_plan() != NULL)
+		return 0;	/* YouGame Doubles: the room's setup names every fighter and the stage */
 	for (i = 0; i < remotes; i++)
 		if (so_np_remote_selections(i)->character_id >= REGULAR_CHARACTERS)
 			others_ok = 0;
@@ -1374,6 +1376,29 @@ static u32 build_game(int remotes, u8 *alt_out)
 		b[0x62 + i * 0x24] = 4;	/* stocks */
 		so_put_u16(b + 0x70 + i * 0x24, 0);	/* percent */
 	}
+	/* YouGame Doubles: the setup the match room froze, as Melee Unlocked writes it (lobby::apply with
+	 * doubles_colors from every machine's selections) */
+	{
+		const SoYgdPlan *plan = so_yg_doubles_plan();
+		if (plan != NULL) {
+			static u32 logged_seed = 0xFFFFFFFFu;
+			int sent[SO_YGD_PORTS];
+			u8 colors[2];
+			for (i = 0; i < SO_YGD_PORTS; i++)
+				sent[i] = i <= remotes && by_port[i] ? by_port[i]->team_id : -1;
+			so_ygd_colors(plan, sent, colors);
+			so_ygd_apply(plan, b, colors);
+			/* Melee Unlocked's shipped block has 0 at 0x09 (this one 1): the setup hash covers every byte */
+			b[0x09] = 0;
+			stage = (u16)plan->stage;
+			alt = 0;
+			rng = plan->seed;	/* (Melee Unlocked's lobby match: rng_offset = the setup's seed) */
+			if (logged_seed != plan->seed)
+				so_log("exi: YouGame Doubles' setup: stage %u, teams %u/%u, colours %u/%u", (unsigned)stage,
+					(unsigned)plan->port[0].team, (unsigned)plan->port[1].team, (unsigned)colors[0], (unsigned)colors[1]);
+			logged_seed = plan->seed;
+		}
+	}
 	if (melee_wii_costumes_match != NULL) {
 		if (lps->player_idx <= SO_REMOTE_MAX)
 			melee_wii_costumes_match(b[0x60 + lps->player_idx * 0x24], b[0x63 + lps->player_idx * 0x24]);
@@ -1383,6 +1408,25 @@ static u32 build_game(int remotes, u8 *alt_out)
 	*alt_out = alt;
 	x.yg_rng = rng;
 	x.yg_stage = stage;
+	/* YouGame Doubles: the setup hash Melee Unlocked waits for before frame 1, over the finished block */
+	if (so_yg_doubles_plan() != NULL) {
+		static u64 logged;
+		u64 h = so_ygd_setup_hash(so_yg_doubles_plan(), b);
+		if (logged != h) {
+			/* the block as hashed, for a mismatch's diagnosis (Melee Unlocked logs its own hashes) */
+			char hex[2 * 48 + 1];
+			int at, k;
+			logged = h;
+			so_log("exi: YouGame Doubles' setup digest %08x%08x", (unsigned)(so_yg_doubles_plan()->digest >> 32),
+				(unsigned)so_yg_doubles_plan()->digest);
+			for (at = 0; at < MATCH_BLOCK_SIZE; at += 48) {
+				for (k = 0; k < 48 && at + k < MATCH_BLOCK_SIZE; k++)
+					so_snprintf(hex + 2 * k, 3, "%02x", b[at + k]);
+				so_log("exi: block %03x %s", at, hex);
+			}
+		}
+		so_np_setup_hash(so_yg_doubles_plan()->inputs, h);
+	}
 	return rng;
 }
 
@@ -1636,7 +1680,14 @@ static void on_find_opponent(const u8 *p)
 		return;
 	}
 	so_log("exi: find opponent (mode %u)", (unsigned)search.mode);
+	if (search.mode == SO_MODE_UNRANKED && so_client_doubles())
+		so_yg_doubles_pick(x.local_sel.character_id, x.local_sel.character_color);
 	so_client_find_match(&search);
+	if (search.mode == SO_MODE_UNRANKED && so_client_search_mode() == SO_MODE_TEAMS) {
+		/* YouGame Doubles: the codeset's Unranked select, a Teams match (so_client_find_match) */
+		x.mode = SO_MODE_TEAMS;
+		so_log("exi: YouGame Doubles: the match is a 2v2");
+	}
 }
 
 /* setMatchSelections */

@@ -118,6 +118,11 @@ typedef struct {
 	 * connected (chat lines; Ranked's rules digest), its chat lines kept for
 	 * the screen (so_np_take_mu_chat) */
 	u8 mu_build, mu_ranked, mu_build_sent;
+	/* YouGame Doubles (Melee Unlocked's Friends lobby match): the build says setup hash and Friends lobby,
+	 * and the setup hash (0xE6) goes out before frame 1, as Melee Unlocked's lobby matches demand */
+	u8 mu_doubles, hash_have, hash_sent;
+	u64 hash_inputs, hash_setup;
+	u8 hash_logged[SO_MAX_PLAYERS];
 	u8 remote_early[3];	/* the peer's build takes Melee Unlocked's early inputs (0xE1) */
 	u32 early_seq[3];	/* order of their early inputs as they came */
 	SoMuChat mu_chat[4];
@@ -700,6 +705,26 @@ static void on_data(const u8 *data, u32 len, ENetPeer *peer, u64 now_us)
 	case SO_MU_MSG_CHAT:
 		on_mu_chat(data + 1, len - 1, peer);
 		break;
+	case SO_MU_MSG_SETUP_HASH: {
+		/* 'M' 'U' 'H' version 1, port, inputs and setup (u64 big-endian): Melee Unlocked's mu_setup_hash */
+		const u8 *b = data + 1;
+		u64 in = 0, su = 0;
+		int k;
+		if (len - 1 != 21 || b[0] != 'M' || b[1] != 'U' || b[2] != 'H' || b[3] != 1 || b[4] >= SO_MAX_PLAYERS)
+			break;
+		for (k = 0; k < 8; k++) {
+			in = (in << 8) | b[5 + k];
+			su = (su << 8) | b[13 + k];
+		}
+		if (np->hash_logged[b[4]] != 1 + (np->hash_have && in == np->hash_inputs && su == np->hash_setup)) {
+			np->hash_logged[b[4]] = 1 + (np->hash_have && in == np->hash_inputs && su == np->hash_setup);
+			so_log("np: setup hash from player %u: %08x%08x (inputs %08x%08x): %s", (unsigned)b[4], (unsigned)(su >> 32),
+				(unsigned)su, (unsigned)(in >> 32), (unsigned)in,
+				!np->hash_have ? "ours not built yet" : in != np->hash_inputs ? "another match's inputs"
+				: su == np->hash_setup ? "agree" : "MISMATCH");
+		}
+		break;
+	}
 	case SO_MU_MSG_BUILD: {
 		/* 'M' 'U' 'B' version, port, mod view, fingerprint, name (each a
 		 * length and its bytes), caps: bit 0 "takes early inputs" */
@@ -964,6 +989,42 @@ int so_np_init(void)
 	return 0;
 }
 
+static u8 s_doubles_next;
+
+void so_np_doubles_next(int on)
+{
+	s_doubles_next = on ? 1 : 0;
+}
+
+void so_np_setup_hash(u64 inputs, u64 setup)
+{
+	u8 b[22];
+	int k;
+	if (!np || !np->mu_doubles)
+		return;
+	if (np->hash_have && np->hash_sent && np->hash_inputs == inputs && np->hash_setup == setup)
+		return;
+	np->hash_inputs = inputs;
+	np->hash_setup = setup;
+	np->hash_have = 1;
+	memset(np->hash_logged, 0, sizeof(np->hash_logged));
+	b[0] = SO_MU_MSG_SETUP_HASH;
+	b[1] = 'M';
+	b[2] = 'U';
+	b[3] = 'H';
+	b[4] = 1;
+	b[5] = np->local_idx;
+	for (k = 0; k < 8; k++) {
+		b[6 + k] = (u8)(inputs >> (56 - 8 * k));
+		b[14 + k] = (u8)(setup >> (56 - 8 * k));
+	}
+	send_all(b, sizeof(b));
+	flush();
+	np->hash_sent = 1;
+	so_log("np: setup hash %08x%08x (inputs %08x%08x) sent", (unsigned)(setup >> 32), (unsigned)setup,
+		(unsigned)(inputs >> 32), (unsigned)inputs);
+}
+
 int so_np_start(const SoMatchResult *match, u16 port, const SoConfig *config)
 {
 	ENetAddress bind_address;
@@ -984,6 +1045,9 @@ int so_np_start(const SoMatchResult *match, u16 port, const SoConfig *config)
 	np->local_sel.player_idx = np->local_idx;
 	np->mu_build = config->provider == SO_PROVIDER_YOUGAME;
 	np->mu_ranked = np->mu_build && config->yg_ranked;
+	np->mu_doubles = np->mu_build && s_doubles_next;
+	np->hash_have = np->hash_sent = 0;
+	memset(np->hash_logged, 0, sizeof(np->hash_logged));
 
 	/* The same port matchmaking used: that is the one the NATs opened. */
 	bind_address.host = ENET_HOST_ANY;
@@ -1123,12 +1187,20 @@ void so_np_poll(void)
 				 * strings), so Melee Unlocked sends its own (0xE1) */
 				if (len > 9 && 9u+b[8]<len && so_suggest_configured())
                     b[9u+b[8]] |= SO_MU_CAPS_EARLY;
+				/* Doubles: the Friends lobby's frozen setup (caps2 0x01) and the setup hash (caps3 0x08: with a
+				 * third byte Melee Unlocked reads its own flags there); no rules digest follows here, so caps2 and
+				 * caps3 are two and three bytes past caps (the shield byte between) */
+				if (np->mu_doubles && !np->mu_ranked && 12u + b[8] < len) {
+					b[11u + b[8]] |= SO_MU_CAPS2_FRIENDS_LOBBY;
+					b[12u + b[8]] |= SO_MU_CAPS3_SETUP_HASH;
+				}
 				if (len) {
 					send_all(b, len);
 					flush();
 				}
 				np->mu_build_sent = 1;
-				so_log("np: build message sent (chat%s)", np->mu_ranked ? ", ranked rules" : "");
+				so_log("np: build message sent (chat%s%s)", np->mu_ranked ? ", ranked rules" : "",
+					np->mu_doubles ? ", setup hash, Friends lobby" : "");
 			}
 			SO_PHASE("np connected");
 			so_log("np: connected to %d opponent%s", np->remote_count, np->remote_count == 1 ? "" : "s");

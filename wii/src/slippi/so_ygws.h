@@ -14,6 +14,7 @@
 #include "global.h"
 #include "so_yg_msg.h"
 #include "so_yg_ranked.h"
+#include "so_yg_dbl.h"
 
 #define SO_YG_SESSION_PATH "/slippi/yougame.json"
 #define SO_YG_SITE_DEFAULT "https://yougame.co"
@@ -37,6 +38,10 @@ typedef struct {
 	int guest;	/* tests: no sign-in */
 	char compat[40];	/* tests: the room key instead of Melee Unlocked's */
 	int signin_only;	/* the launcher's "YouGame account": sign in, name the account, stop */
+	/* Doubles (so_yg_dbl.h): a home held in mode doubles, its search, the match room's setup */
+	int doubles;
+	char home[13];	/* the home's room code (made on the network thread) */
+	int pick_ch, pick_color;	/* this player's fighter, for the home's pick */
 } SoYgwsParams;
 
 typedef enum {
@@ -50,6 +55,7 @@ typedef enum {
 	SO_YGWS_SIGNED_IN,	/* signin_only: done (so_ygws_saved_account names it) */
 } SoYgwsState;
 
+#define SO_YGWS_PEERS 3
 typedef struct {
 	int my_slot;	/* 0-based; 0 decides */
 	SoYgSeat me, them;
@@ -57,6 +63,12 @@ typedef struct {
 	u64 my_token;	/* our probes carry it */
 	char match[40];	/* seat 0's "yg-..." */
 	char my_name[48];
+	/* every other seat of the match (1v1: them and peer; Doubles: three), by slot */
+	int count;
+	SoYgSeat others[SO_YGWS_PEERS];
+	SoYgCand cands[SO_YGWS_PEERS];
+	int doubles;
+	SoYgdPlan plan;	/* Doubles: the setup every machine plays */
 } SoYgwsPeer;
 
 int so_ygws_start(const SoYgwsParams *params);
@@ -86,7 +98,7 @@ void so_ygws_relay_agree(void);
  * YouGame name in `name` ("" when not known yet), 0 when there is none.
  * Needs no session: the launcher's status line. */
 int so_ygws_saved_account(char *name, int size);
-/* The saved sign-in's account code (DEV-D#000); 0 when none was saved */
+/* The saved sign-in's account code (ABCD#123); 0 when none was saved */
 int so_ygws_saved_code(char *code, int size);
 /* Forgets it (the launcher's "sign in with another account"). */
 void so_ygws_forget_account(void);

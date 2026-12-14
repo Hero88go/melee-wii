@@ -174,4 +174,8 @@ void so_np_fill_dropped(s32 frame);
 
 void so_np_stats(SoNpStats *out);
 
+/* YouGame Doubles: the next match is one (its build says setup hash and Friends lobby); then the setup hash
+ * Melee Unlocked compares before frame 1 (sent once per value, on the reliable channel) */
+void so_np_doubles_next(int on);
+void so_np_setup_hash(u64 inputs, u64 setup);
 #endif

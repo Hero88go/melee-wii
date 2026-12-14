@@ -518,7 +518,16 @@ void melee_wii_log_point(void)
     u32 msr;
     __asm__ volatile("mfmsr %0" : "=r"(msr));
     if (s_log_sync && (msr & 0x8000) && LWP_GetSelf() == s_main_thread) {
+        u64 start = gettime();
+        u32 ms;
         wl_platform_log_flush();
+        ms = diff_msec(start, gettime());
+        if (ms > 250) {
+            /* a slow card (or IOS busy): the game is not held up by its
+             * lines again; the log's own thread writes them */
+            s_log_sync = 0;
+            WL_LOG_W("melee", "log: a write to the card took %u ms: the start's lines are written once a second", (unsigned) ms);
+        }
     }
 }
 

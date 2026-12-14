@@ -1132,8 +1132,8 @@ static void on_online_inputs(const u8 *p)
 		if (frame % 600 == 0 && frame != x.game.heartbeat_frame) {
 			x.game.heartbeat_frame = frame;
 			so_rollback_heartbeat(frame);
-		} else if (frame % 60 == 0 && frame > 0 && frame != x.game.heartbeat_frame && so_rollback_active()) {
-			/* (1.2.52: each second, for consoles that hang with nothing else in the log) */
+		} else if (frame % 300 == 0 && frame > 0 && frame != x.game.heartbeat_frame && so_rollback_active()) {
+			/* (1.2.52: for consoles that hang with nothing else in the log; 1.2.56: each 5 s) */
 			s32 behind = 0;
 			int k;
 			x.game.heartbeat_frame = frame;

@@ -67,14 +67,63 @@ extern u32 __melee_island_start[];
 extern u32 __melee_island_end[];
 static u32* s_island = __melee_island_start;
 
+/* MetroTRK's TRK_flush_cache, which Slippi's bootloader (its online boot
+ * code at 80375380) calls by address after writing each code of the codeset
+ * into the game: kept, a jump to the port's flush, and never given out (1.2.51:
+ * the island's contents there ran instead, and moved by Player tags' veneers,
+ * crashed real Wiis at the game's start) */
+#define TRK_FLUSH_CACHE 0x80328F50u
+#define TRK_FLUSH_KEPT 32u
+static int s_trk_flush_made;
+
+static void trk_flush_cache(void* address, u32 size)
+{
+    DCFlushRange(address, size);
+    ICInvalidateRange(address, size);
+}
+
+static int trk_flush_in_island(void)
+{
+    return TRK_FLUSH_CACHE >= (u32) __melee_island_start &&
+           TRK_FLUSH_CACHE + TRK_FLUSH_KEPT <= (u32) __melee_island_end;
+}
+
+static void trk_flush_make(void)
+{
+    s_trk_flush_made = 1;
+    if (!trk_flush_in_island()) {
+        return;
+    }
+    volatile u32* v = (volatile u32*) TRK_FLUSH_CACHE;
+    u32 t = (u32) trk_flush_cache;
+    v[0] = 0x3D800000 | (((t + 0x8000) >> 16) & 0xFFFF); /* lis r12, t@ha */
+    v[1] = 0x398C0000 | (t & 0xFFFF);                    /* addi r12, r12, t@l */
+    v[2] = 0x7D8903A6;                                   /* mtctr r12 */
+    v[3] = 0x4E800420;                                   /* bctr */
+    DCFlushRange((void*) TRK_FLUSH_CACHE, TRK_FLUSH_KEPT);
+    ICInvalidateRange((void*) TRK_FLUSH_CACHE, TRK_FLUSH_KEPT);
+}
+
+/* the island's room before TRK_flush_cache from `from` (fused.c), 0 past it */
+unsigned int melee_wii_island_before_kept(unsigned int from)
+{
+    return trk_flush_in_island() && from < TRK_FLUSH_CACHE ? TRK_FLUSH_CACHE - from : 0;
+}
+
 void* melee_wii_island_alloc(u32 size)
 {
-    u32* p = s_island;
+    u8* p = (u8*) s_island;
+    if (!s_trk_flush_made) {
+        trk_flush_make();
+    }
     size = (size + 3) & ~3u;
-    if ((u8*) p + size > (u8*) __melee_island_end) {
+    if (trk_flush_in_island() && (u32) p < TRK_FLUSH_CACHE + TRK_FLUSH_KEPT && (u32) p + size > TRK_FLUSH_CACHE) {
+        p = (u8*) (TRK_FLUSH_CACHE + TRK_FLUSH_KEPT); /* (the room before it left for fused.c) */
+    }
+    if (p + size > (u8*) __melee_island_end) {
         return NULL;
     }
-    s_island = (u32*) ((u8*) p + size);
+    s_island = (u32*) (p + size);
     return p;
 }
 

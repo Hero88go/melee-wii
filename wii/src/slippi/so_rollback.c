@@ -342,6 +342,7 @@ void melee_wii_audio_release(void);
 void melee_wii_audio_service(void);
 void melee_wii_audio_guard(void);
 void melee_wii_audio_counts(unsigned int* serviced, unsigned int* guarded, unsigned int* silent);
+void melee_wii_audio_counts2(unsigned int* late, unsigned int* inside, unsigned int* dropped);
 
 _Static_assert((AREA_0 + AREA_1) / BUF_SIZE <= 65535, "buffer index overflow");
 _Static_assert(sizeof(Run) == 8, "unexpected run layout");
@@ -506,7 +507,7 @@ static int compare_mirror(int count, int capture, int flags)
     for (int k = 0; k < count; ++k) {
         int i = s_marked[k];
         const Seg* g = &s_segs[i];
-        if (k && !(k & 511))
+        if (k && !(k & 255))
             melee_wii_audio_guard();
         int changed = so_piece_differs((const void*)g->ea, copy_of(g, s_cur[i]), g->len);
         bytes += g->len;
@@ -535,6 +536,8 @@ static void hash_list(int count)
         int next = 0; /* the next marked piece to fetch */
         for (int k = 0; k < count; k++) {
             const Seg* g = &s_segs[s_marked[k]];
+            if (k && !(k & 255))
+                melee_wii_audio_guard(); /* (1.2.51: the audio's frames on time here too) */
             while ((tail - head < WINDOW_AHEAD || next <= k) && next < count) {
                 const Seg* h = &s_segs[s_marked[next]];
                 if (((h->ea | h->len) & 31) == 0) {
@@ -560,7 +563,7 @@ static void hash_list(int count)
     for (int k = 0; k < count; k++) {
         /* Check for a pending audio block during long scans. Never run
          * the synth inside a partially captured game state. */
-        if (k && !(k & 511))
+        if (k && !(k & 255))
             melee_wii_audio_guard();
         s_live[k] = piece_hash(&s_segs[s_marked[k]]);
     }
@@ -1048,6 +1051,17 @@ void so_rollback_end_game(void)
             last[0] = now[0];
             last[1] = now[1];
             last[2] = now[2];
+            static unsigned int last2[3];
+            unsigned int now2[3];
+            melee_wii_audio_counts2(&now2[0], &now2[1], &now2[2]);
+            so_log("rollback: the audio's blocks played twice (the DSP late) %u; its frames handled inside savestates and loads %u, "
+                   "their callbacks dropped %u",
+                   now2[0] - last2[0], now2[1] - last2[1], now2[2] - last2[2]);
+            so_gamelog_note("audio_twice=%u audio_inside=%u audio_dropped=%u", now2[0] - last2[0], now2[1] - last2[1],
+                            now2[2] - last2[2]);
+            last2[0] = now2[0];
+            last2[1] = now2[1];
+            last2[2] = now2[2];
         }
         so_gamelog_note("savestates=%u longest_us=%u most_kb=%u loads=%u longest_us=%u most_kb=%u missing=%u "
                         "dropped=%u time_sync_skips=%u stalls=%u",

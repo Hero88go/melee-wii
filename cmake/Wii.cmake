@@ -198,6 +198,9 @@ set_source_files_properties("${CMAKE_BINARY_DIR}/sdk/ax/AXVPB.c" PROPERTIES
 set_source_files_properties("${CMAKE_BINARY_DIR}/sdk/ax/AXOut.c"
     "${CMAKE_BINARY_DIR}/sdk/dsp/dsp_task.c" PROPERTIES
     COMPILE_DEFINITIONS "DSPCheckMailToDSP=melee_wii_dsp_mail_to_dsp;DSPCheckMailFromDSP=melee_wii_dsp_mail_from_dsp")
+# The audio's frames inside rollback's savestates (AXOut.c, AXAux.c: MELEE_WII_AX_DEFER)
+set_property(SOURCE "${CMAKE_BINARY_DIR}/sdk/ax/AXOut.c" "${CMAKE_BINARY_DIR}/sdk/ax/AXAux.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS "MELEE_WII_AX_DEFER=1")
 
 # wiilib: files, the log, the buttons, the stop screen, and the GameCube disc
 # reader

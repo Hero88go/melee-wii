@@ -22,6 +22,33 @@ static void __AXDSPInitCallback(void* task);
 static void __AXDSPResumeCallback(void* task);
 static void __AXDSPDoneCallback(void* task);
 
+#ifdef MELEE_WII_AX_DEFER
+/* The Wii port (wii/src/ax_wii.c): an audio frame begun inside a rollback's
+ * savestate or load (interrupts off) is handled there and then, with
+ * melee_wii_ax_defer set: the DSP starts on the next block on time, and the
+ * game's callbacks (voices' callbacks, the reverb, the synth), which write
+ * memory the savestates keep, run after it, at the next frame or the
+ * savestate's end (melee_wii_ax_run_deferred), in order. */
+int melee_wii_ax_defer;
+unsigned int melee_wii_ax_deferred, melee_wii_ax_skipped, melee_wii_ax_late;
+static int s_deferred_aux[2];
+static int s_deferred_count;
+int __AXAuxAdvance(void);
+void __AXProcessAuxSlot(int slot);
+
+void melee_wii_ax_run_deferred(void)
+{
+    for (int i = 0; i < s_deferred_count; i++) {
+        __AXServiceCallbackStack();
+        __AXProcessAuxSlot(s_deferred_aux[i]);
+        if (__AXUserFrameCallback) {
+            __AXUserFrameCallback();
+        }
+    }
+    s_deferred_count = 0;
+}
+#endif
+
 void __AXOutNewFrame(u32 lessDspCycles)
 {
     u32 cl;
@@ -31,6 +58,12 @@ void __AXOutNewFrame(u32 lessDspCycles)
     u32 i;
 
     __AXLocalProfile.axFrameStart = OSGetTime();
+#ifdef MELEE_WII_AX_DEFER
+    if (!melee_wii_ax_defer) {
+        /* (the deferred frames' reverb before the DSP reads its output) */
+        melee_wii_ax_run_deferred();
+    }
+#endif
     __AXSyncPBs(lessDspCycles);
     __AXPrintStudio();
     cl = __AXGetCommandListAddress();
@@ -43,6 +76,18 @@ void __AXOutNewFrame(u32 lessDspCycles)
     do {
     } while (DSPCheckMailToDSP() != 0U);
 
+#ifdef MELEE_WII_AX_DEFER
+    if (melee_wii_ax_defer) {
+        int slot = __AXAuxAdvance();
+        melee_wii_ax_deferred++;
+        if (s_deferred_count < 2) {
+            s_deferred_aux[s_deferred_count++] = slot;
+        } else {
+            melee_wii_ax_skipped++;
+        }
+    } else
+#endif
+    {
     __AXServiceCallbackStack();
     __AXLocalProfile.auxProcessingStart = OSGetTime();
     __AXProcessAux();
@@ -51,6 +96,7 @@ void __AXOutNewFrame(u32 lessDspCycles)
 
     if (__AXUserFrameCallback) {
         __AXUserFrameCallback();
+    }
     }
 
     __AXLocalProfile.userCallbackEnd = OSGetTime();
@@ -90,6 +136,9 @@ void __AXOutAiCallback(void)
         return;
     }
 
+#ifdef MELEE_WII_AX_DEFER
+    melee_wii_ax_late++; /* (the DSP's frame not done: this block plays the last one again) */
+#endif
     __AXOutDspReady = 2;
     DSPAssertTask(&task);
 }

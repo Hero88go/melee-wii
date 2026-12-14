@@ -741,7 +741,7 @@ static void self_test(void)
 
 void melee_wii_fused_install(void)
 {
-    u32 dead, island = 0, arena1 = 0, high = 0, lo, hi, island_next;
+    u32 dead, island = 0, arena1 = 0, high = 0, lo, hi, island_next, scan_end;
     int sites[4] = { 0 }, left = 0;
     if (wl_platform_fs_exists("sd:/apps/melee-unlocked/nofused")) {
         WL_LOG_I("melee", "fused: off (nofused)");
@@ -771,13 +771,32 @@ void melee_wii_fused_install(void)
         }
     }
     dead = add_dead_code();
-    /* the island's room (MetroTRK's code), but for some kept for later */
+    /* the island's room (MetroTRK's code), but for some kept for later: first
+     * what is left before TRK_flush_cache, which the island keeps (main.c) */
     island_next = (u32) melee_wii_island_next();
+    scan_end = island_next; /* (the boot codes' blocks, below) */
+    {
+        unsigned int melee_wii_island_before_kept(unsigned int from);
+        u32 before = melee_wii_island_before_kept(island_next) & ~3u;
+        if (before >= 64) {
+            u8* p = melee_wii_island_alloc(before);
+            if (p != NULL) {
+                island += before;
+                span_add((u32) p, (u32) p + before);
+            }
+        }
+        WL_LOG_I("melee", "island: TRK_flush_cache kept at 80328f50 (Slippi's bootloader calls it); %u bytes before it "
+                 "for fused code", (unsigned) before);
+        island_next = (u32) melee_wii_island_next();
+        if (island_next < 0x80328F50u + 32u && melee_wii_island_before_kept(0x80326714u) != 0) {
+            island_next = 0x80328F50u + 32u;
+        }
+    }
     if ((u32) __melee_island_end > island_next + 2048 + 256) {
         u32 size = ((u32) __melee_island_end - island_next - 2048) & ~31u;
         u8* p = melee_wii_island_alloc(size);
         if (p != NULL) {
-            island = size;
+            island += size;
             span_add((u32) p, (u32) p + size);
         }
     }
@@ -808,7 +827,7 @@ void melee_wii_fused_install(void)
     }
     /* the island's code: the boot codes' blocks (their displaced
      * instructions) */
-    for (u32 pc = (u32) __melee_island_start; pc < island_next; pc += 4) {
+    for (u32 pc = (u32) __melee_island_start; pc < scan_end; pc += 4) {
         int kind = kind_of(*(u32*) pc);
         if (kind != KIND_NONE) {
             if (patch_site((u32*) pc, pc, 0) < 0) {

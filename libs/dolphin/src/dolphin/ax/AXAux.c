@@ -113,6 +113,48 @@ void __AXProcessAux(void)
     __AXAuxCpuReadWritePosition %= 3;
 }
 
+#ifdef MELEE_WII_AX_DEFER
+/* __AXProcessAux in two (AXOut.c, the Wii port): the DSP's buffers set and the
+ * positions moved on now, returning the CPU's buffer; that buffer's callbacks
+ * later, before the DSP reads it */
+int __AXAuxAdvance(void)
+{
+    int slot = (int) __AXAuxCpuReadWritePosition;
+    __AXAuxADspWrite = &__AXBufferAuxA[__AXAuxDspWritePosition][0];
+    __AXAuxADspRead = &__AXBufferAuxA[__AXAuxDspReadPosition][0];
+    __AXAuxBDspWrite = &__AXBufferAuxB[__AXAuxDspWritePosition][0];
+    __AXAuxBDspRead = &__AXBufferAuxB[__AXAuxDspReadPosition][0];
+    __AXAuxDspWritePosition += 1;
+    __AXAuxDspWritePosition %= 3;
+    __AXAuxDspReadPosition += 1;
+    __AXAuxDspReadPosition %= 3;
+    __AXAuxCpuReadWritePosition += 1;
+    __AXAuxCpuReadWritePosition %= 3;
+    return slot;
+}
+
+void __AXProcessAuxSlot(int slot)
+{
+    struct AX_AUX_DATA auxData;
+    if (__AXCallbackAuxA) {
+        auxData.l = &__AXBufferAuxA[slot][0];
+        auxData.r = &__AXBufferAuxA[slot][160];
+        auxData.s = &__AXBufferAuxA[slot][320];
+        DCInvalidateRange(auxData.l, 0x780);
+        __AXCallbackAuxA(&auxData.l, __AXContextAuxA);
+        DCFlushRangeNoSync(auxData.l, 0x780);
+    }
+    if (__AXCallbackAuxB && __AXClMode != 4) {
+        auxData.l = &__AXBufferAuxB[slot][0];
+        auxData.r = &__AXBufferAuxB[slot][160];
+        auxData.s = &__AXBufferAuxB[slot][320];
+        DCInvalidateRange(auxData.l, 0x780);
+        __AXCallbackAuxB(&auxData.l, __AXContextAuxB);
+        DCFlushRangeNoSync(auxData.l, 0x780);
+    }
+}
+#endif
+
 void AXRegisterAuxACallback(void (*callback)(void*, void*), void* context)
 {
     __AXCallbackAuxA = callback;

@@ -350,9 +350,14 @@ int so_wii_start(const SoWiiSettings* settings)
         /* Player tags (DEV tag) stay off on the Wii: with them on, real Wiis crashed at every game
          * start (a tester and Seimy 12-11; a player 12-13, DSI in lbHeap_80015F3C on each YouGame
          * start, none with them off). Dolphin never showed it. Back once it is fixed on hardware. */
-        const int dev_tag = 0;
-        if (settings->dev_tag)
+        /* 1.2.51: the cause found (Slippi's bootloader calling TRK_flush_cache in the island,
+         * main.c); back on only for a hardware test until a real Wii confirms it */
+        char tag_test[4];
+        const int dev_tag = settings->dev_tag && so_read_file("/slippi/player_tags_test.txt", tag_test, 1) >= 0;
+        if (settings->dev_tag && !dev_tag)
             so_log("wii: Player tags are switched off on the Wii for now (a crash at game start)");
+        if (dev_tag)
+            so_log("wii: Player tags on for a test (/slippi/player_tags_test.txt)");
         int mask = (dev_tag ? 1 : 0) | (settings->css_code ? 2 : 0) |
                    (settings->online && settings->net_overlay ? 4 : 0);
         if (melee_wii_hud_enable != NULL)

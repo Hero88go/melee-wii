@@ -36,6 +36,7 @@ void gfx_init(void)
     }
     s_mode = &mode;
     VIDEO_Configure(s_mode);
+    { void wl_platform_note_video_ready(void); wl_platform_note_video_ready(); }
     size = VIDEO_GetFrameBufferSize(s_mode);
     s_xfb[0] = melee_wii_arena_scratch(size * 2);
     s_xfb[1] = (u32*) ((u8*) s_xfb[0] + ((size + 31) & ~31u));

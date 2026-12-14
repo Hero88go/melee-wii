@@ -347,6 +347,7 @@ static void crash_screen(const char* name, const PPCContext* c)
     }
     void* fb = MEM_K0_TO_K1(melee_wii_arena_scratch(size));
     VIDEO_Configure(mode);
+    { void wl_platform_note_video_ready(void); wl_platform_note_video_ready(); }
     VIDEO_ClearFrameBuffer(mode, fb, COLOR_BLACK);
     console_init(fb, 40, 40, mode->fbWidth, mode->xfbHeight, mode->fbWidth * VI_DISPLAY_PIX_SZ);
     printf("\n Super Smash Bros. Melee stopped: a crash.\n\n");

@@ -197,6 +197,7 @@ void VIConfigure(GXRenderModeObj* rm)
         mode.viXOrigin = (720 - 704) / 2;
     }
     VIDEO_Configure(&mode);
+    { void wl_platform_note_video_ready(void); wl_platform_note_video_ready(); }
 }
 
 void VIFlush(void)

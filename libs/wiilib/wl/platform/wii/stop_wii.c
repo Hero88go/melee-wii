@@ -30,6 +30,7 @@ WL_NORETURN void wl_platform_stop_screen(const char *fmt, ...) {
     GXRModeObj *mode = VIDEO_GetPreferredMode(NULL);
     void *fb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(mode));
     VIDEO_Configure(mode);
+    { void wl_platform_note_video_ready(void); wl_platform_note_video_ready(); }
     console_init(fb, 20, 20, mode->fbWidth, mode->xfbHeight, mode->fbWidth * VI_DISPLAY_PIX_SZ);
     VIDEO_SetNextFramebuffer(fb);
     VIDEO_SetBlack(false);

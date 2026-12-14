@@ -115,12 +115,33 @@ void __AXSyncPBs(u32 lessDspCycles)
     u32 offset, limit;
 
     AXPB* pbs = __AXGetPBs();
+    static u32 s_stopped;
     for (int i = 0; i < AX_MAX_VOICES; i++) {
         AXPBADDR* addr = &pbs[i].addr;
         if (units(addr->format, base, &offset, &limit)) {
             to_dsp(&addr->loopAddressHi, offset, limit);
             to_dsp(&addr->endAddressHi, offset, limit);
             to_dsp(&addr->currentAddressHi, offset, limit);
+        }
+        /* (1.2.53) a running voice must read inside the game's ARAM: anything else is a physical
+         * address the DSP would read, which on the Wii can lock up the whole console */
+        if (pbs[i].state != 0) {
+            BOOL ok = units(addr->format, base, &offset, &limit);
+            u32 cur = get(&addr->currentAddressHi), end = get(&addr->endAddressHi),
+                loop = get(&addr->loopAddressHi);
+            if (ok) {
+                ok = cur >= offset && cur <= offset + limit && end >= offset && end <= offset + limit &&
+                     (!addr->loopFlag || (loop >= offset && loop <= offset + limit));
+            }
+            if (!ok) {
+                pbs[i].state = 0;
+                if (s_stopped++ < 16) {
+                    OSReport("AX: voice %d stopped: its samples are outside ARAM (format %04x, loop %u at %08x, "
+                             "end %08x, current %08x)\n",
+                             i, (unsigned) addr->format, (unsigned) addr->loopFlag, (unsigned) loop, (unsigned) end,
+                             (unsigned) cur);
+                }
+            }
         }
     }
     for (u32 priority = 0; priority < 32; priority++) {

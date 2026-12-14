@@ -264,7 +264,7 @@ s32 melee_wii_songs_substitute(const char* path)
     int k = -1, entry, first;
     BOOL moved = FALSE; /* a second song, played as the stage's first */
     int melee_wii_20xx_online(void); /* mod_stages.c */
-    if (path == NULL || melee_wii_20xx_online()) {
+    if (path == NULL) {
         return -1;
     }
     len = strlen(path);

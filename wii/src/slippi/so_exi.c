@@ -1132,6 +1132,19 @@ static void on_online_inputs(const u8 *p)
 		if (frame % 600 == 0 && frame != x.game.heartbeat_frame) {
 			x.game.heartbeat_frame = frame;
 			so_rollback_heartbeat(frame);
+		} else if (frame % 60 == 0 && frame > 0 && frame != x.game.heartbeat_frame && so_rollback_active()) {
+			/* (1.2.52: each second, for consoles that hang with nothing else in the log) */
+			s32 behind = 0;
+			int k;
+			x.game.heartbeat_frame = frame;
+			for (k = 0; k < remotes; k++) {
+				s32 d = frame - so_np_remote_head_frame(k);
+				if (d > behind)
+					behind = d;
+			}
+			so_log("rollback: beat %d at %u ms: ping %u ms, opponents %d behind, %u loads", (int)frame,
+			       (unsigned)(so_time_us() / 1000), (unsigned)((so_np_max_ping_us() + 500) / 1000), (int)behind,
+			       (unsigned)so_rollback_loads());
 		}
 		/* the ping, in the codeset's delay text, twice a second */
 		if (melee_wii_ping_text != NULL && frame % 30 == 0 && so_rollback_active()) {

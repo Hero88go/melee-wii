@@ -485,10 +485,12 @@ static u32 shown(const Costume* costume)
         return 0;
     }
     if (s_match) {
-        /* Online, the game's own costumes only (12-13): of the online matches in players' logs, 23 of
-         * 49 with a 20XX costume or stage ended in a silent hang (at the match's load or in it; real
-         * Wiis only, five players), none of 9 without. Falcon's were the first found (12-12). */
-        return 0;
+        /* A real Wii froze loading a 20XX Falcon and crashed on Falcon Kick.
+         * Keep all Falcon variants stock online until the unsafe files are identified. */
+        if (strncmp(costume->name, "PlCa", 4) == 0 ||
+            (strncmp(costume->name, s_mine[0], 6) != 0 && strncmp(costume->name, s_mine[1], 6) != 0)) {
+            return 0;
+        }
     }
     return set;
 }
@@ -513,7 +515,7 @@ void melee_wii_costumes_mine(BOOL match, const char* file, const char* second)
     s_match = match;
     memcpy(s_mine, mine, sizeof(mine));
     if (match) {
-        OSReport("20XX: an online match: the game's own costumes, stages and music (20XX's stay offline)\n");
+        OSReport("20XX costumes: an online match: 20XX's for this console's player's only (%s %s)\n", mine[0], mine[1]);
     }
 }
 
@@ -609,9 +611,6 @@ s32 melee_wii_stages_substitute(const char* path)
     }
     if ((base[0] != 'G' && base[0] != 'g') || (base[1] != 'r' && base[1] != 'R')) {
         return -1;
-    }
-    if (s_match) {
-        return -1; /* (online: the game's own stages too, see shown) */
     }
     for (u32 s = 0; s < MOD_SKINS; s++) {
         char name[20];

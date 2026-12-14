@@ -85,10 +85,23 @@ class Dat:
 
 
 class Check:
-    def __init__(self, a, b):
+    def __init__(self, a, b, meshes=False):
         self.a, self.b = a, b
+        self.meshes = meshes  # a costume's: the meshes' count on each joint must be the same
+        self.fixes = []  # a costume's moved joints: (offset in the modded file, the original's place)
         self.seen = set()
         self.songs = []  # (offset in the modded file's data, the original's bytes)
+
+    @staticmethod
+    def meshes_of(f, joint):
+        """A joint's meshes (its display objects' list)."""
+        n, p = 0, f.ptr(joint + 0x10)
+        while p is not None:
+            n += 1
+            if n > 4096 or p % 4:
+                raise Differs('too deep a structure')
+            p = f.ptr(p + 4)
+        return n
 
     def pair(self, kind, pa, pb, what):
         """True when this pair of pointers is to be walked (both there, not walked yet)."""
@@ -137,7 +150,11 @@ class Check:
             if (fa | JOINT_LOOKS) != (fb | JOINT_LOOKS):
                 raise Differs(f'{what}: a joint\'s flags')
             if self.a.bytes(pa + 0x14, 0x24) != self.b.bytes(pb + 0x14, 0x24):
-                raise Differs(f'{what}: a joint\'s position')
+                if not self.meshes:
+                    raise Differs(f'{what}: a joint\'s position')
+                if len(self.fixes) >= 16:
+                    raise Differs(f'{what}: too many of its joints are moved')
+                self.fixes.append((0x20 + pb + 0x14, self.a.bytes(pa + 0x14, 0x24)))
             for off in (0, 0x38, 0x3C):  # its class's name, its matrix, its constraints
                 qa, qb = self.a.ptr(pa + off), self.b.ptr(pb + off)
                 if (qa is None) != (qb is None):
@@ -150,7 +167,9 @@ class Check:
                     raise Differs(f'{what}: a joint')
                 if qa is not None:
                     self.whole(qa, qb, f'{what}: a joint\'s spline or particles')
-            # (else its display objects: looks)
+            elif self.meshes and self.meshes_of(self.a, pa) != self.meshes_of(self.b, pb):
+                raise Differs(f'{what}: a joint has another number of meshes')
+            # (else its display objects: looks; a fighter's are counted)
             for off in (8, 0xC):
                 qa, qb = self.a.ptr(pa + off), self.b.ptr(pb + off)
                 if (qa is None) != (qb is None):
@@ -395,10 +414,10 @@ class Check:
         return self.songs
 
 
-def check(original, modded):
+def check(original, modded, costume=False):
     """None when `modded` is `original` with another look, else what differs."""
     try:
-        Check(Dat(original), Dat(modded)).run()
+        Check(Dat(original), Dat(modded), costume).run()
     except Differs as e:
         return str(e)
     except (struct.error, IndexError, ValueError):
@@ -409,12 +428,13 @@ def check(original, modded):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('-v', action='store_true', help='say what differs')
+    ap.add_argument('--costume', action='store_true', help="a fighter's costume: meshes counted, joints' places fixed")
     ap.add_argument('original')
     ap.add_argument('modded', nargs='+')
     args = ap.parse_args()
     bad = 0
     for path in args.modded:
-        why = check(args.original, path)
+        why = check(args.original, path, args.costume)
         bad += why is not None
         print(f'{"differs" if why else "looks  "}  {path}' + (f'  ({why})' if why and args.v else ''))
     return 1 if bad else 0

@@ -52,6 +52,9 @@ typedef struct Walk {
     StagePatch* patches;
     int patch_max, patch_count;
     const char* why;
+    int meshes;        /* a costume's: the meshes' count on each joint must be the same */
+    CostumeFix* fixes; /* a costume's: its moved joints' places, the original's */
+    int fix_max, fix_count;
     jmp_buf fail;
 } Walk;
 
@@ -319,6 +322,34 @@ static void whole(Walk* w, u32 pa, u32 pb, const char* what)
     }
 }
 
+/* The pointer at off in one file: 1 with one (in *p), 0 with none */
+static int one_ptr(Walk* w, const Dat* f, u32 off, u32* p)
+{
+    need(w, f, off, 4);
+    if (!is_ptr(f, off)) {
+        return 0;
+    }
+    *p = be32(f->d + off);
+    if (*p >= f->size || (*p & 3) != 0) {
+        FAIL(w, "a structure runs past the file");
+    }
+    return 1;
+}
+
+/* A joint's meshes (its display objects' list) */
+static u32 mesh_count(Walk* w, const Dat* f, u32 joint)
+{
+    u32 n = 0, p;
+    int more = one_ptr(w, f, joint + 0x10, &p);
+    while (more) {
+        if (++n > 4096) {
+            FAIL(w, "too deep a structure");
+        }
+        more = one_ptr(w, f, p + 4, &p);
+    }
+    return n;
+}
+
 static void joint(Walk* w, u32 pa, u32 pb, const char* what)
 {
     static const u32 DATA[] = { 0, 0x38, 0x3C }; /* its class's name, its matrix, its constraints */
@@ -342,7 +373,19 @@ static void joint(Walk* w, u32 pa, u32 pb, const char* what)
         if ((fa | JOINT_LOOKS) != (fb | JOINT_LOOKS)) {
             FAIL(w, what);
         }
-        same_bytes(w, pa + 0x14, pb + 0x14, 0x24, what);
+        need(w, &w->a, pa + 0x14, COSTUME_FIX_BYTES);
+        need(w, &w->b, pb + 0x14, COSTUME_FIX_BYTES);
+        if (w->fixes != NULL && memcmp(w->a.d + pa + 0x14, w->b.d + pb + 0x14, COSTUME_FIX_BYTES) != 0) {
+            /* a costume's joint moved: it is given the original's place */
+            if (w->fix_count >= w->fix_max) {
+                FAIL(w, "too many of its joints are moved");
+            }
+            w->fixes[w->fix_count].offset = 0x20 + pb + 0x14;
+            memcpy(w->fixes[w->fix_count].bytes, w->a.d + pa + 0x14, COSTUME_FIX_BYTES);
+            w->fix_count++;
+        } else {
+            same_bytes(w, pa + 0x14, pb + 0x14, 0x24, what);
+        }
         /* (the entries pushed below stay under what these walks push) */
         for (u32 i = 0; i < 2; i++) {
             if (struct_ptrs(w, pa + 8 + 4 * i, pb + 8 + 4 * i, &qa, &qb, what)) {
@@ -359,7 +402,10 @@ static void joint(Walk* w, u32 pa, u32 pb, const char* what)
                 whole(w, qa, qb, what);
             }
         }
-        /* (else its display objects: looks) */
+        /* (else its display objects: looks; a fighter's are counted) */
+        else if (w->meshes && mesh_count(w, &w->a, pa) != mesh_count(w, &w->b, pb)) {
+            FAIL(w, "a joint has another number of meshes");
+        }
     }
 }
 
@@ -701,8 +747,9 @@ static void walk(Walk* w)
     }
 }
 
-int stage_check(const unsigned char* original, unsigned int original_size, const unsigned char* modded,
-                unsigned int modded_size, StagePatch* patches, int patch_max, int* patch_count, const char** why)
+static int check_files(const unsigned char* original, unsigned int original_size, const unsigned char* modded,
+                       unsigned int modded_size, StagePatch* patches, int patch_max, int* patch_count,
+                       const char** why, int meshes, CostumeFix* fixes, int fix_max, int* fix_count)
 {
     /* (volatile: read after the longjmp) */
     Walk* volatile w = calloc(1, sizeof(Walk));
@@ -718,6 +765,9 @@ int stage_check(const unsigned char* original, unsigned int original_size, const
         w->stack = malloc(STACK * sizeof(w->stack[0]));
         w->patches = patches;
         w->patch_max = patch_max;
+        w->meshes = meshes;
+        w->fixes = fixes;
+        w->fix_max = fix_max;
         if (w->seen != NULL && w->seen_kind != NULL && w->stack != NULL) {
             w->stack[0][0] = 0xFFFFFFFFu;
             if (setjmp(w->fail) == 0) {
@@ -725,6 +775,9 @@ int stage_check(const unsigned char* original, unsigned int original_size, const
                 result = 0;
                 *why = "";
                 *patch_count = w->patch_count;
+                if (fix_count != NULL) {
+                    *fix_count = w->fix_count;
+                }
             } else {
                 *why = w->why;
             }
@@ -739,4 +792,21 @@ int stage_check(const unsigned char* original, unsigned int original_size, const
     dat_close(&w->b);
     free(w);
     return result;
+}
+
+int stage_check(const unsigned char* original, unsigned int original_size, const unsigned char* modded,
+                unsigned int modded_size, StagePatch* patches, int patch_max, int* patch_count, const char** why)
+{
+    return check_files(original, original_size, modded, modded_size, patches, patch_max, patch_count, why, 0, NULL, 0,
+                       NULL);
+}
+
+int costume_check(const unsigned char* original, unsigned int original_size, const unsigned char* modded,
+                  unsigned int modded_size, CostumeFix* fixes, int fix_max, int* fix_count, const char** why)
+{
+    StagePatch none[1];
+    int count = 0;
+    *fix_count = 0;
+    return check_files(original, original_size, modded, modded_size, none, 0, &count, why, 1, fixes, fix_max,
+                       fix_count);
 }

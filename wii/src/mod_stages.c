@@ -516,6 +516,29 @@ void melee_wii_costumes_mine(BOOL match, const char* file, const char* second)
     memcpy(s_mine, mine, sizeof(mine));
     if (match) {
         OSReport("20XX costumes: an online match: 20XX's for this console's player's only (%s %s)\n", mine[0], mine[1]);
+        /* (1.2.57) what this console's player is drawn in, and the sizes */
+        for (int m = 0; m < 2; m++) {
+            if (mine[m][0] == '\0') {
+                continue;
+            }
+            for (u32 c = 0; c < s_costume_count; c++) {
+                if (strncmp(s_costumes[c].name, mine[m], 6) != 0) {
+                    continue;
+                }
+                u32 set = shown(&s_costumes[c]);
+                if (set == 0) {
+                    OSReport("20XX costumes: %s online: the game's own\n", mine[m]);
+                } else {
+                    char name[16];
+                    u32 offset = 0, size = 0;
+                    snprintf(name, sizeof(name), "%.6s.dat", mine[m]);
+                    melee_wii_disc_file(name, &offset, &size);
+                    OSReport("20XX costumes: %s online: 20XX's %s, %u bytes (the game's own %u)\n", mine[m],
+                             SET_EXT[set - 1], (unsigned) s_costumes[c].set[set - 1].size, (unsigned) size);
+                }
+                break;
+            }
+        }
     }
 }
 

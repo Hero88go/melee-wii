@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #ifndef MELEE_WII_VERSION /* (the host tests set their own) */
-#define MELEE_WII_VERSION "1.2.59"
+#define MELEE_WII_VERSION "1.2.60"
 #endif
 /* Where the launcher looks for newer releases (launcher/update.c): the YouGame build's page, a
  * file shaped as GitHub's latest-release answer (tag_name, assets: name, browser_download_url,
@@ -49,6 +49,7 @@ typedef struct LauncherSettings {
     int fast_poll;      /* optional 2 ms GC sampling, independent of prediction */
     int early_inputs; /* the opponents' mid-frame inputs in predictions (slippi/so_suggest.c), off */
     int net_overlay;  /* the ping, delay, rollbacks and a ping graph over online games (hud.c), off */
+    int game_from;    /* the game's image looked for on a USB drive first (1) or the SD card first (0): dvd.c */
     int auto_update;  /* a newer release found at start is installed by itself (launcher/ui.c), on */
     int dev_tag;      /* the developers' DEV tag in game (hud.c), off */
     int css_code;     /* the character select's Bailey / Walter code (hud.c), off */

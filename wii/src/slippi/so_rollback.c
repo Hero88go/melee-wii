@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include <gccore.h>
+#include <ogc/lwp_watchdog.h>
 
 #include "so_client.h"
 #include "so_landed.h"
@@ -1102,7 +1103,32 @@ int so_rollback_waits_in_time(void)
 }
 
 /* 0xB0: 1 for the game to play `frame`, 0 to wait (the client lock held) */
+static int ready_inner(s32 frame, s32 finalized, int remotes);
+
+/* A wait for the opponent's inputs: when it began (0: none), and when the
+ * game last asked (stall.c: a stall in such a wait is the network's) */
+static u64 s_wait_since, s_wait_asked;
+
 int so_rollback_ready(s32 frame, s32 finalized, int remotes)
+{
+    int ready = ready_inner(frame, finalized, remotes);
+    u64 now = gettime();
+    s_wait_asked = now;
+    if (ready) {
+        s_wait_since = 0;
+    } else if (s_wait_since == 0) {
+        s_wait_since = now;
+    }
+    return ready;
+}
+
+void so_rollback_waiting(u64* since, u64* asked)
+{
+    *since = s_wait_since;
+    *asked = s_wait_asked;
+}
+
+static int ready_inner(s32 frame, s32 finalized, int remotes)
 {
     int need = 0;
     if (!s_ready) {

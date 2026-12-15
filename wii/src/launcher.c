@@ -171,12 +171,26 @@ void melee_wii_launch(void)
     wl_platform_fs_mount(WL_DEVICE_USB);
     launcher_settings_load(&s, LAUNCHER_SETTINGS);
     before = s;
+    {
+        void melee_wii_disc_prefer_usb(int on);
+        melee_wii_disc_prefer_usb(s.game_from);
+    }
     /* written only when changed: the fewer writes to the card the better */
     {
         int ui = launcher_ui(&s);
         launcher_art_free();
         if (ui == 0 && memcmp(&before, &s, sizeof(s)) != 0) {
             launcher_settings_save(&s, LAUNCHER_SETTINGS);
+        }
+        if (s.game_from != before.game_from && s.mode != LAUNCH_MOD) {
+            /* "Game from" changed: the game's image from there */
+            void melee_wii_disc_prefer_usb(int on);
+            int melee_wii_disc_reopen(void);
+            melee_wii_disc_prefer_usb(s.game_from);
+            if (melee_wii_disc_reopen() < 0) {
+                melee_wii_fatal("No copy of the game was found on the %s or the other.",
+                                s.game_from ? "USB drive" : "SD card");
+            }
         }
     }
 

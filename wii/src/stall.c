@@ -172,6 +172,8 @@ static void irq_stack_note(void);
 static void dsp_note(void);
 static void irq_left_note(void);
 
+void so_rollback_waiting(u64* since, u64* asked) __attribute__((weak));
+
 void melee_wii_stall_tick(void* user)
 {
     align_note();
@@ -199,6 +201,21 @@ void melee_wii_stall_tick(void* user)
     kind = s_kind;
     WL_LOG_W("melee", "stall: no new frame for %u s (%u frames shown so far)", (unsigned) seconds,
              (unsigned) s_frames);
+    if (so_rollback_waiting != NULL) {
+        /* online, waiting for the opponent's inputs (asked within the last
+         * second): the network, not a freeze */
+        u64 since, asked;
+        so_rollback_waiting(&since, &asked);
+        if (since != 0 && now >= since && now >= asked && now - asked < secs_to_ticks(1)) {
+            WL_LOG_W("melee", "stall: the game waits for the opponent's inputs (for %u ms): the network, not a freeze",
+                     (unsigned) ticks_to_millisecs(now - since));
+            if (so_log != NULL) {
+                so_log("stall: no new frame for %u s, waiting %u ms for the opponent's inputs (the network)",
+                       (unsigned) seconds, (unsigned) ticks_to_millisecs(now - since));
+            }
+            return;
+        }
+    }
     seconds = ticks_to_secs(now - (kind != 0 ? s_since : s_last_end));
     switch (kind) {
     case 0: {

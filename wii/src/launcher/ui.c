@@ -977,6 +977,7 @@ static int row_shown(const Row* r, int have_20xx)
 }
 
 static const char* const ON_OFF[] = { "Off", "On" };
+static const char* const GAME_FROM[] = { "SD card", "USB drive" };
 /* config.ini's input_delay= (slippi/so_config.c), and how it shows: Manual's
  * number is picked on the online character select screen (an old 1-9 is
  * Manual too) */
@@ -1002,6 +1003,8 @@ static void settings(LauncherSettings* s)
     Row rows[] = {
         { "Launcher", "Auto update", ON_OFF, 2, &s->auto_update,
           "Install a newer version by itself when the launcher starts." },
+        { NULL, "Game from", GAME_FROM, 2, &s->game_from,
+          "Where your Melee image is looked for first: /games (or a folder in it) or /apps/melee-unlocked." },
         { "Slippi Online", "Rumble", ON_OFF, 2, &rumble,
           "Controller rumble in online games." },
         { NULL, "Delay frames", DELAY, 5, &delay,

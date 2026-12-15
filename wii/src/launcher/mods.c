@@ -90,6 +90,25 @@ static u32 dol_size(const u8* hdr)
     return end;
 }
 
+/* dvd.c: is it Melee 1.02 itself (its own executable and name)? 1 if so */
+int mods_is_game(const char* path)
+{
+    u8 hdr[0x440];
+    u8 dol[0x100];
+    FILE* f = fopen(path, "rb");
+    int ok = 0;
+    if (f == NULL) {
+        return 0;
+    }
+    if (fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) && memcmp(hdr, "GALE01", 6) == 0 && hdr[7] == 2 &&
+        fseek(f, (long) be32(hdr + 0x420), SEEK_SET) == 0 && fread(dol, 1, sizeof(dol), f) == sizeof(dol)) {
+        ok = memcmp(dol, VANILLA_DOL_HEADER, sizeof(dol)) == 0 &&
+             strncmp((const char*) hdr + 0x20, VANILLA_TITLE, 0x40) == 0;
+    }
+    fclose(f);
+    return ok;
+}
+
 /* Is it Melee 1.02 with another executable? Fills `m`; 1 if so */
 static int examine(const char* path, ModDisc* m)
 {

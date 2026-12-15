@@ -981,6 +981,11 @@ int main(int argc, char** argv)
     melee_wii_aram_reserve(); /* (ar.c: the game's 16 MiB of ARAM, before anything else takes MEM2) */
     wl_platform_fs_mount(WL_DEVICE_SD);
     pick_app_dir(argc, argv);
+    if (argc > 1 && argv != NULL && argv[1] != NULL && argv[1][0] != '\0') {
+        /* (dvd.c) a loader's GameCube image for this game, e.g. RiftWii's */
+        void melee_wii_disc_prefer_path(const char* path);
+        melee_wii_disc_prefer_path(argv[1]);
+    }
     {
         char logs[64];
         snprintf(logs, sizeof(logs), "%s/logs", s_app_dir);

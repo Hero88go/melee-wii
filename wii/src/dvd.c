@@ -19,6 +19,9 @@
 #include <dolphin/os.h>
 
 #include <unistd.h>
+#include <strings.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include <wl/base/base.h>
 #include <wl/gcm/gcm.h>
@@ -147,22 +150,115 @@ int melee_wii_disc_use(const char* path)
     return 0;
 }
 
-static BOOL open_image(void)
+/* The launcher's "Game from": a USB drive looked in before the SD card */
+static int s_usb_first;
+
+void melee_wii_disc_prefer_usb(int on)
 {
-    for (size_t i = 0; i < ARRAY_SIZE(s_image_paths); i++) {
-        const char* path = s_image_paths[i];
-        if (strncmp(path, "usb:", 4) == 0 &&
-            !wl_platform_fs_mounted(WL_DEVICE_USB))
-        {
-            if (wl_platform_fs_mount(WL_DEVICE_USB) != WL_OK) {
-                break;
-            }
+    s_usb_first = on != 0;
+}
+
+/* launcher/mods.c: Melee 1.02 itself (not a mod)? */
+int mods_is_game(const char* path);
+
+static int image_name(const char* name)
+{
+    size_t n = strlen(name);
+    return n > 4 && (strcasecmp(name + n - 4, ".iso") == 0 || strcasecmp(name + n - 4, ".gcm") == 0);
+}
+
+/* Any image of the game in this folder (and, `depth` 1, in its folders) */
+static BOOL scan_folder(const char* dir, int depth)
+{
+    static char found[192];
+    DIR* d = opendir(dir);
+    struct dirent* e;
+    BOOL ok = FALSE;
+    if (d == NULL) {
+        return FALSE;
+    }
+    while (!ok && (e = readdir(d)) != NULL) {
+        char path[192];
+        struct stat st;
+        const char* sep = dir[strlen(dir) - 1] == '/' ? "" : "/";
+        if (e->d_name[0] == '.' ||
+            snprintf(path, sizeof(path), "%s%s%s", dir, sep, e->d_name) >= (int) sizeof(path)) {
+            continue;
         }
-        if (open_path(path)) {
+        if (image_name(e->d_name)) {
+            if (mods_is_game(path)) {
+                snprintf(found, sizeof(found), "%s", path);
+                ok = open_path(found);
+            }
+        } else if (depth > 0 && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            ok = scan_folder(path, depth - 1);
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+/* One device ("sd:" or "usb:"): the known names, then any image of the game */
+static BOOL open_on(const char* dev)
+{
+    static const char* const FOLDERS[] = { "/games", "/apps/melee-unlocked", "/apps/melee", "/" };
+    size_t n = strlen(dev);
+    if (strcmp(dev, "usb:") == 0 && !wl_platform_fs_mounted(WL_DEVICE_USB) &&
+        wl_platform_fs_mount(WL_DEVICE_USB) != WL_OK) {
+        return FALSE;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(s_image_paths); i++) {
+        if (strncmp(s_image_paths[i], dev, n) == 0 && open_path(s_image_paths[i])) {
+            return TRUE;
+        }
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(FOLDERS); i++) {
+        char dir[32];
+        snprintf(dir, sizeof(dir), "%s%s", dev, FOLDERS[i]);
+        if (scan_folder(dir, i == 0 ? 1 : 0)) {
+            OSReport("DVD: the game found at %s\n", s_image_path);
             return TRUE;
         }
     }
     return FALSE;
+}
+
+/* main.c: the image the starting app named (argv[1]); "" for none */
+static char s_arg_image[192];
+
+void melee_wii_disc_prefer_path(const char* path)
+{
+    if (path == NULL || strlen(path) >= sizeof(s_arg_image) || !image_name(path)) {
+        return;
+    }
+    snprintf(s_arg_image, sizeof(s_arg_image), "%s", path);
+}
+
+static BOOL open_image(void)
+{
+    if (s_arg_image[0] != '\0') {
+        if (strncmp(s_arg_image, "usb:", 4) == 0 && !wl_platform_fs_mounted(WL_DEVICE_USB)) {
+            wl_platform_fs_mount(WL_DEVICE_USB);
+        }
+        if (open_path(s_arg_image)) {
+            OSReport("DVD: the image named by the app that started this one: %s\n", s_arg_image);
+            return TRUE;
+        }
+        OSReport("DVD: %s (named by the app that started this one) could not be opened: looking for the game\n",
+                 s_arg_image);
+    }
+    return s_usb_first ? open_on("usb:") || open_on("sd:") : open_on("sd:") || open_on("usb:");
+}
+
+/* The launcher, after "Game from" changed: the image looked for again; 0, or -1 */
+int melee_wii_disc_reopen(void)
+{
+    if (s_file != NULL) {
+        wl_platform_fs_close(s_file);
+        s_file = NULL;
+        s_fst = NULL;
+    }
+    return open_image() ? 0 : -1;
 }
 
 void DVDInit(void)
@@ -177,8 +273,8 @@ void DVDInit(void)
         melee_wii_fatal(
             "No copy of the game was found.\n\n"
             "Put your own dump of Super Smash Bros. Melee (NTSC-U 1.02,\n"
-            "GALE01) on the SD card or a USB drive as\n"
-            "  /apps/melee-unlocked/game.iso  or  /games/melee.iso");
+            "GALE01, .iso or .gcm) on the SD card or a USB drive, in\n"
+            "  /games (or a folder in it)  or  /apps/melee-unlocked");
     }
     if (wl_gcm_read(&s_gcm, 0, &s_disk_id, sizeof(s_disk_id)) != WL_OK ||
         memcmp(s_disk_id.gameName, "GALE", 4) != 0 ||

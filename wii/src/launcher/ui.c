@@ -1001,9 +1001,7 @@ static void settings(LauncherSettings* s)
     const int saved_delay = delay;
     int focus = 0, top = 0, focus_row = 0;
     Row rows[] = {
-        { "Launcher", "Auto update", ON_OFF, 2, &s->auto_update,
-          "Install a newer version by itself when the launcher starts." },
-        { NULL, "Game from", GAME_FROM, 2, &s->game_from,
+        { "Launcher", "Game from", GAME_FROM, 2, &s->game_from,
           "Where your Melee image is looked for first: /games (or a folder in it) or /apps/melee-unlocked." },
         { "Slippi Online", "Rumble", ON_OFF, 2, &rumble,
           "Controller rumble in online games." },
@@ -1509,7 +1507,7 @@ int launcher_ui(LauncherSettings* s)
     versions_restore_auto_update(s);
     s_item_count = 0;
     int skip = s->skip && s_disc_state == 0 && !b_held();
-    if (skip && s->auto_update) {
+    if (skip) {
         /* (a tester 12-11: with Skip on, the menu never showed, so Auto update never ran and his Wii
          * stayed on an old version) the start's check, a few seconds; a newer release shows the menu,
          * which installs it */
@@ -1517,7 +1515,7 @@ int launcher_ui(LauncherSettings* s)
             so_sleep_us(50000);
         }
         if (update_state() == UPDATE_AVAILABLE) {
-            so_log("update: %s is out: the menu, to install it", update_version());
+            so_log("update: %s is out: the menu, to show it", update_version());
             skip = 0;
         }
     }
@@ -1558,7 +1556,8 @@ int launcher_ui(LauncherSettings* s)
         {
             static int auto_tried;
             int melee_wii_migrating(void);
-            if (!auto_tried && (s->auto_update || melee_wii_migrating()) && update_state() == UPDATE_AVAILABLE) {
+            /* (owner 12-14: updates only notify; the old folder's move still finishes by itself) */
+            if (!auto_tried && melee_wii_migrating() && update_state() == UPDATE_AVAILABLE) {
                 auto_tried = 1;
                 so_log("update: auto update to %s", update_version());
                 install_update();

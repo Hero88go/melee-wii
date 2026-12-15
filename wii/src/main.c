@@ -960,6 +960,23 @@ static void legacy_move(void)
 }
 
 void melee_wii_aram_reserve(void); /* ar.c */
+void so_platform_set_root(const char* root); /* slippi/so_platform_ogc.c */
+
+/* The Slippi files (user.json, yougame.json) in the folder picked above from the launcher's first screen on, not
+ * only once a game starts: the launcher's YouGame sign-in on a USB install went to the SD card (owner 12-15). A
+ * sign-in an earlier version left there is moved over once. */
+static void use_slippi_dir(void)
+{
+    if (strncmp(s_drive, "usb:", 4) == 0) {
+        char b[96];
+        snprintf(b, sizeof b, "%s/yougame.json", s_slippi_dir);
+        wl_platform_fs_mkdir(s_slippi_dir);
+        if (copy_small("sd:/apps/melee-unlocked/slippi/yougame.json", b)) {
+            WL_LOG_I("melee", "YouGame sign-in from the SD card copied to %s", b);
+        }
+    }
+    so_platform_set_root(s_slippi_dir);
+}
 
 int main(int argc, char** argv)
 {
@@ -981,6 +998,7 @@ int main(int argc, char** argv)
     melee_wii_aram_reserve(); /* (ar.c: the game's 16 MiB of ARAM, before anything else takes MEM2) */
     wl_platform_fs_mount(WL_DEVICE_SD);
     pick_app_dir(argc, argv);
+    use_slippi_dir();
     if (argc > 1 && argv != NULL && argv[1] != NULL && argv[1][0] != '\0') {
         /* (dvd.c) a loader's GameCube image for this game, e.g. RiftWii's */
         void melee_wii_disc_prefer_path(const char* path);

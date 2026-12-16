@@ -323,7 +323,8 @@ int so_wii_early_inputs(void) __attribute__((weak));
 int so_wii_fast_poll(void) __attribute__((weak));
 static int s_fast_poll;
 void so_suggest_poll_pad(const unsigned char* pad) __attribute__((weak));
-#define EARLY_POLL_MS 2 /* Early inputs: a press seen within 2 ms, not up to 11 */
+#define EARLY_POLL_MS 4 /* Fast polling / Early inputs: a press seen within 4 ms, not up to 11 (2 ms: 9 SI
+                           * interrupts a frame crowded the audio, the "tin foil" sound, 12-15) */
 static int s_early_on;
 static PADStatus s_early[PAD_MAX_CONTROLLERS];
 static u32 s_early_r;

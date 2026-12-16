@@ -372,6 +372,9 @@ if(MELEE_ORIG_CODE)
                 # the frame's wait, which turns interrupts on again should they
                 # have been left off (wii/src/stall.c)
                 --redirect lb_80019894:OSDisableInterrupts:melee_wii_frame_wait_irq_off
+                # the frame loop's wait for the pad queue, watched (the online
+                # silent freeze, wii/src/os_alarm.c)
+                --redirect gm_801A4D34:lb_80019894:melee_wii_pad_queue_loop
                 # the name tags' step: where each port's tag is, for the DEV
                 # tag over it (wii/src/hud.c)
                 --redirect fn_802FCC44:Player_LoadPlayerCoords:melee_wii_tag_coords

@@ -720,7 +720,9 @@ BOOL melee_wii_frame_wait_irq_off(void)
     }
     {
         u32 caller = count_caller((const u32*) __builtin_frame_address(0));
-        if (caller != FRAME_WAIT_RETURN) {
+        /* (fix87) gm_801A4D34's call now goes through melee_wii_pad_queue_loop (os_alarm.c): the frame loop too */
+        extern unsigned char melee_wii_pad_queue_loop[];
+        if (caller != FRAME_WAIT_RETURN && !(caller >= (u32) melee_wii_pad_queue_loop && caller < (u32) melee_wii_pad_queue_loop + 0x40)) {
             if (s_irq_other_caller == 0) {
                 /* (1.2.32) the turns before it kept too: a tester's and a Colombian Wii's runs that froze
                  * were the only ones with this, so what left them off goes in the log */

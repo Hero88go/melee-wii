@@ -214,11 +214,17 @@ void so_rollback_heartbeat(s32 frame)
     if (!s_ready) {
         return;
     }
+    void melee_wii_audio_counts(unsigned int* serviced, unsigned int* guarded, unsigned int* silent);
+    void melee_wii_audio_counts2(unsigned int* late, unsigned int* inside, unsigned int* dropped);
+    unsigned int a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
+    extern unsigned int melee_wii_ax_aux_early;
+    melee_wii_audio_counts(&a[0], &a[1], &a[2]);
+    melee_wii_audio_counts2(&b[0], &b[1], &b[2]);
     so_log("rollback: frame %d: %u savestates (longest %u us, most %u KB), %u loads (longest %u us, most %u KB) so "
-           "far",
+           "far; audio: %u serviced inside, %u guarded, %u silent, %u played twice, %u frames inside, %u dropped, %u reverb on time",
            (int) frame, (unsigned) s_stats.captures, (unsigned) s_stats.max_capture_us,
            (unsigned) s_stats.max_capture_kb, (unsigned) s_stats.loads, (unsigned) s_stats.max_load_us,
-           (unsigned) s_stats.max_load_kb);
+           (unsigned) s_stats.max_load_kb, a[0], a[1], a[2], b[0], b[1], b[2], melee_wii_ax_aux_early);
 }
 
 /* Slippi's: the game's data sections 0-1, and 2-7 with the bss */
@@ -1290,8 +1296,12 @@ static void check_pieces(const char* when, int unchanged_only)
 /* Tests: a console's times in Dolphin (busy, interrupts off as they are) */
 static void test_slow(u32 us)
 {
-    u64 until = so_time_us() + us;
+    u64 until = so_time_us() + us, next = so_time_us() + 500;
     while (us != 0 && so_time_us() < until) {
+        if (so_time_us() >= next) {
+            melee_wii_audio_guard();
+            next += 500;
+        }
     }
 }
 

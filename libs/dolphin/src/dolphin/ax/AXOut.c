@@ -36,11 +36,27 @@ static int s_deferred_count;
 int __AXAuxAdvance(void);
 void __AXProcessAuxSlot(int slot);
 
+unsigned int melee_wii_ax_aux_early;
+
+/* the deferred frames' reverb, now: the DSP reads a slot back one frame after
+ * it is processed, so it cannot wait for a second frame */
+static void melee_wii_ax_aux_now(void)
+{
+    for (int i = 0; i < s_deferred_count; i++) {
+        if (s_deferred_aux[i] >= 0) {
+            __AXProcessAuxSlot(s_deferred_aux[i]);
+            s_deferred_aux[i] = -1;
+            melee_wii_ax_aux_early++;
+        }
+    }
+}
+
 void melee_wii_ax_run_deferred(void)
 {
     for (int i = 0; i < s_deferred_count; i++) {
         __AXServiceCallbackStack();
-        __AXProcessAuxSlot(s_deferred_aux[i]);
+        if (s_deferred_aux[i] >= 0)
+            __AXProcessAuxSlot(s_deferred_aux[i]);
         if (__AXUserFrameCallback) {
             __AXUserFrameCallback();
         }
@@ -62,6 +78,9 @@ void __AXOutNewFrame(u32 lessDspCycles)
     if (!melee_wii_ax_defer) {
         /* (the deferred frames' reverb before the DSP reads its output) */
         melee_wii_ax_run_deferred();
+    } else {
+        /* a second frame inside one savestate: its reverb slot is read now */
+        melee_wii_ax_aux_now();
     }
 #endif
     __AXSyncPBs(lessDspCycles);

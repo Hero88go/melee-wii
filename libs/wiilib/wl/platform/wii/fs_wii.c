@@ -21,6 +21,7 @@ struct WlPlatformFile {
     uint64_t size;
     bool used;
     uint32_t piece; /* the most read in one go (0: all): USB 64 KiB, see wl_platform_fs_read_at */
+    char path[160];  /* (read-only files: to open again after a failed read) */
 };
 
 static WlPlatformFile g_files[WL_FS_MAX_FILES];
@@ -129,6 +130,10 @@ WlResult wl_platform_fs_open(const char *path, WlPlatformFileMode mode, WlPlatfo
     file->size = fstat(fileno(f), &st) == 0 ? (uint64_t)st.st_size : 0u;
     file->used = true;
     file->piece = device == WL_DEVICE_USB ? 0x10000u : 0u;
+    file->path[0] = '\0';
+    if (mode == WL_FILE_READ && strlen(path) < sizeof(file->path)) {
+        strcpy(file->path, path);
+    }
     *out = file;
     return WL_OK;
 }
@@ -168,7 +173,22 @@ WlResult wl_platform_fs_read_at(WlPlatformFile *file, uint64_t offset, void *dst
             }
             failed = 1;
             err = errno;
-            if (++tries > 3) {
+            if (tries == 3 && file->path[0] != '\0') {
+                /* (1.2.66) a fresh handle, then small pieces, before giving up */
+                FILE *again = fopen(file->path, "rb");
+                if (again != NULL) {
+                    fclose(file->f);
+                    file->f = again;
+                }
+                piece = 0x1000u;
+                WL_LOG_W("FS", "read_at: 0x%x of 0x%x bytes at 0x%llx read, then failed (errno %d): file opened again%s, "
+                         "reading on in 4 KiB pieces", (unsigned)done, (unsigned)size, (unsigned long long)offset, err,
+                         again != NULL ? "" : " (refused)");
+            }
+            if (tries >= 3 && tries < 11) {
+                usleep(50000u * (uint32_t)(tries - 2) > 400000u ? 400000u : 50000u * (uint32_t)(tries - 2));
+            }
+            if (++tries > 11) {
                 WL_LOG_W("FS", "read_at: 0x%x of 0x%x bytes at 0x%llx read, then failed (errno %d, file 0x%llx bytes, eof %d)",
                          (unsigned)done, (unsigned)size, (unsigned long long)offset, err,
                          (unsigned long long)file->size, feof(file->f) ? 1 : 0);

@@ -91,9 +91,12 @@ static void from_dsp(u16* field, u32 offset)
     (AX_SYNC_FLAG_COPYLOOP | AX_SYNC_FLAG_COPYLOOPADDR |                       \
      AX_SYNC_FLAG_COPYENDADDR | AX_SYNC_FLAG_COPYCURADDR)
 
+void melee_wii_ax_check_stacks(void);
+
 void __AXSyncPBs(u32 lessDspCycles)
 {
     static BOOL s_running;
+    melee_wii_ax_check_stacks(); /* (1.2.66: a stray write into a voice list is cut off, not walked into) */
     for (u32 priority = 1; priority < AX_PRIORITY_STACKS; priority++) {
         for (AXVPB* p = __AXGetStackHead(priority); p != NULL; p = p->next) {
             if ((p->sync & AX_SYNC_FLAG_COPYADDR) && (p->sync & SYNC_ADDR_FIELDS)) {

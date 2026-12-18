@@ -20,6 +20,12 @@ static AXPBITDBUFFER __AXITD[AX_MAX_VOICES] ATTRIBUTE_ALIGN(32);
 static AXPBU __AXUpdates[AX_MAX_VOICES] ATTRIBUTE_ALIGN(32);
 static AXVPB __AXVPB[AX_MAX_VOICES];
 
+/* (wii/src: AXAlloc.c checks the voice lists against it) */
+AXVPB* melee_wii_ax_vpbs(void)
+{
+    return __AXVPB;
+}
+
 static u32 __AXMaxDspCycles;
 static u32 __AXRecDspCycles;
 static u32 __AXNumVoices;

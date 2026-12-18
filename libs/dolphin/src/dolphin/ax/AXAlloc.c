@@ -8,6 +8,77 @@ static AXVPB* __AXStackTail[AX_PRIORITY_STACKS];
 
 static AXVPB* __AXCallbackStack;
 
+/* The Wii port: each list's links must be voices of __AXVPB (a stray write into one crashed the frame's walk) */
+AXVPB* melee_wii_ax_vpbs(void);
+unsigned int melee_wii_ax_cut;
+static BOOL voice_ok(const AXVPB* p)
+{
+    u32 base = (u32) melee_wii_ax_vpbs(), at = (u32) p;
+    return at >= base && at < base + AX_MAX_VOICES * sizeof(AXVPB) && (at - base) % sizeof(AXVPB) == 0;
+}
+static void cut_note(int list, const AXVPB* last, const void* bad)
+{
+    melee_wii_ax_cut++;
+    if (melee_wii_ax_cut <= 8) {
+        const u32* w = (const u32*) last;
+        if (last != NULL) {
+            OSReport("AX: voice list %d cut after voice %d: its link was %08x (voice bytes %08x %08x %08x %08x %08x %08x %08x %08x)\n",
+                     list, (int) last->index, (unsigned) (u32) bad, (unsigned) w[0], (unsigned) w[1], (unsigned) w[2],
+                     (unsigned) w[3], (unsigned) w[4], (unsigned) w[5], (unsigned) w[6], (unsigned) w[7]);
+        } else {
+            OSReport("AX: voice list %d emptied: its head was %08x\n", list, (unsigned) (u32) bad);
+        }
+    }
+}
+void melee_wii_ax_check_stacks(void)
+{
+    BOOL level = OSDisableInterrupts();
+    for (int i = 0; i < AX_PRIORITY_STACKS; i++) {
+        AXVPB* last = NULL;
+        AXVPB* p = __AXStackHead[i];
+        int n = 0;
+        while (p != NULL) {
+            if (!voice_ok(p) || ++n > AX_MAX_VOICES) {
+                cut_note(i, last, p);
+                if (last == NULL) {
+                    __AXStackHead[i] = NULL;
+                } else {
+                    last->next = NULL;
+                }
+                if (i != 0) {
+                    __AXStackTail[i] = last;
+                }
+                break;
+            }
+            last = p;
+            p = p->next;
+        }
+        if (i != 0 && __AXStackTail[i] != NULL && !voice_ok(__AXStackTail[i])) {
+            cut_note(i, last, __AXStackTail[i]);
+            __AXStackTail[i] = last;
+        }
+    }
+    {
+        AXVPB* last = NULL;
+        AXVPB* p = __AXCallbackStack;
+        int n = 0;
+        while (p != NULL) {
+            if (!voice_ok(p) || ++n > AX_MAX_VOICES) {
+                cut_note(-1, last, p);
+                if (last == NULL) {
+                    __AXCallbackStack = NULL;
+                } else {
+                    last->next1 = NULL;
+                }
+                break;
+            }
+            last = p;
+            p = p->next1;
+        }
+    }
+    OSRestoreInterrupts(level);
+}
+
 AXVPB* __AXGetStackHead(u32 priority)
 {
     ASSERTLINE(0x3D, priority < AX_PRIORITY_STACKS);

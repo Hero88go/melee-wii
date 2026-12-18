@@ -978,8 +978,46 @@ static void use_slippi_dir(void)
     so_platform_set_root(s_slippi_dir);
 }
 
+/* (1.2.68) libogc's MEM1 heap stops 8 KiB short of the data after it: a guard zone (stall.c checks it) */
+extern char __Arena1Hi[];
+#define MELEE_WII_GUARD_BYTES 0x2000u
+void* __myArena1Hi = (void*) (__Arena1Hi - MELEE_WII_GUARD_BYTES);
+void melee_wii_guard_fill(void)
+{
+    volatile u32* g = (volatile u32*) (__Arena1Hi - MELEE_WII_GUARD_BYTES);
+    for (u32 i = 0; i < MELEE_WII_GUARD_BYTES / 4; i++) {
+        g[i] = 0xA55AC33Cu ^ i;
+    }
+}
+void melee_wii_guard_check(void)
+{
+    volatile u32* g = (volatile u32*) (__Arena1Hi - MELEE_WII_GUARD_BYTES);
+    u32 first = 0, last = 0, bad = 0;
+    for (u32 i = 0; i < MELEE_WII_GUARD_BYTES / 4; i++) {
+        if (g[i] != (0xA55AC33Cu ^ i)) {
+            if (bad == 0) {
+                first = i;
+            }
+            last = i;
+            bad++;
+        }
+    }
+    if (bad != 0) {
+        static u32 s_reports;
+        if (s_reports++ < 8) {
+            WL_LOG_W("melee", "memory guard: %u words written past the MEM1 heap's top, at %08x..%08x (the heap ends %08x): "
+                     "%08x %08x %08x %08x %08x %08x %08x %08x", (unsigned) bad, (unsigned) (u32) &g[first],
+                     (unsigned) (u32) &g[last] + 3, (unsigned) (u32) g, (unsigned) g[first], (unsigned) g[first + 1],
+                     (unsigned) g[first + 2], (unsigned) g[first + 3], (unsigned) g[first + 4], (unsigned) g[first + 5],
+                     (unsigned) g[first + 6], (unsigned) g[first + 7]);
+        }
+        melee_wii_guard_fill();
+    }
+}
+
 int main(int argc, char** argv)
 {
+    melee_wii_guard_fill();
     melee_wii_reserve_arena();
 
 #ifndef MELEE_ORIG_CODE

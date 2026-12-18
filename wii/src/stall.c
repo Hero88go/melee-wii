@@ -219,6 +219,13 @@ static void sound_move_watch(void)
 
 void melee_wii_stall_tick(void* user)
 {
+    {
+        static u32 s_guard_ticks;
+        void melee_wii_guard_check(void);
+        if (++s_guard_ticks % 64 == 0) {
+            melee_wii_guard_check(); /* (1.2.68) about once a second */
+        }
+    }
     sound_move_watch();
     align_note();
     irq_stack_note();

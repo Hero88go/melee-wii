@@ -174,8 +174,52 @@ static void irq_left_note(void);
 
 void so_rollback_waiting(u64* since, u64* asked) __attribute__((weak));
 
+/* (1.2.67) a sound bank move that never ends: the game spins in HSD_SynthSFXBankDeflagSync for good */
+#define SFX_MOVES (*(volatile int*) 0x804D773Cu) /* sfxGroupDataReaddressCounter */
+static void sound_move_watch(void)
+{
+    static u64 s_since;
+    static int s_step;
+    int melee_wii_arq_state(int kick, int* armed);
+    u64 now = gettime();
+    if (SFX_MOVES <= 0) {
+        if (s_step != 0) {
+            WL_LOG_I("melee", "sound bank move: finished after the watch stepped in (step %d)", s_step);
+        }
+        s_since = 0;
+        s_step = 0;
+        return;
+    }
+    if (s_since == 0) {
+        s_since = now;
+        return;
+    }
+    u32 ms = (u32) ticks_to_millisecs(now - s_since);
+    if (s_step == 0 && ms >= 1000) {
+        int armed, n = melee_wii_arq_state(1, &armed);
+        u8 aram = *(volatile u8*) 0x804D77F4u, relay0 = *(volatile u8*) 0x804D780Cu, relay1 = *(volatile u8*) 0x804D780Du;
+        u32 status3 = *(volatile u32*) (0x804C6320u + 12), current = *(volatile u32*) 0x804D7808u;
+        WL_LOG_W("melee", "sound bank move: %d unfinished for %u ms; ARQ %d waiting (run %s); devcom ARAM busy %u, "
+                 "relay buffers %u %u, queue %08x, current %08x: ARQ %s, devcom woken",
+                 SFX_MOVES, (unsigned) ms, n, armed ? "armed" : "not armed", (unsigned) aram, (unsigned) relay0,
+                 (unsigned) relay1, (unsigned) status3, (unsigned) current, n > 0 ? "restarted" : "empty");
+        if (aram == 0) {
+            u32 level = IRQ_Disable();
+            ((void (*)(void)) 0x8038ECDCu)(); /* HSD_DevComARAMWakeUp */
+            IRQ_Restore(level);
+        }
+        s_step = 1;
+    } else if (s_step == 1 && ms >= 3000) {
+        WL_LOG_W("melee", "sound bank move: still %d unfinished after %u ms: cleared so the game goes on", SFX_MOVES,
+                 (unsigned) ms);
+        SFX_MOVES = 0;
+        s_step = 2;
+    }
+}
+
 void melee_wii_stall_tick(void* user)
 {
+    sound_move_watch();
     align_note();
     irq_stack_note();
     dsp_note();

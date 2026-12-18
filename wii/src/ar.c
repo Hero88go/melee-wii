@@ -216,6 +216,23 @@ void ARQPostRequest(ARQRequest* request, uintptr_t owner, u32 type,
     OSRestoreInterrupts(enabled);
 }
 
+/* (stall.c's sound bank watch) the requests waiting, and whether a run is armed; kick: arm one */
+int melee_wii_arq_state(int kick, int* armed)
+{
+    BOOL enabled = OSDisableInterrupts();
+    int n = 0;
+    for (ARQRequest* r = s_head; r != NULL && n < 64; r = r->next) {
+        n++;
+    }
+    *armed = s_defer.armed;
+    if (kick && n > 0) {
+        s_defer.fn = arq_run;
+        melee_wii_defer(&s_defer);
+    }
+    OSRestoreInterrupts(enabled);
+    return n;
+}
+
 void ARQRemoveRequest(ARQRequest* request)
 {
     BOOL enabled = OSDisableInterrupts();

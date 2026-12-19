@@ -163,6 +163,13 @@ void so_mutex_unlock(SoMutex* m)
     LWP_MutexUnlock((mutex_t) m->queue);
 }
 
+int so_in_interrupt(void)
+{
+    u32 msr;
+    __asm__ volatile("mfmsr %0" : "=r"(msr));
+    return (msr & 0x2u) == 0; /* MSR[RI] clear: an exception's handler (libogc's PPCIsInExcpt) */
+}
+
 /* An event: a flag, under a mutex, with a condition to wait on (the mutex
  * in slot[0], the condition in slot[1] of the IOS layout's slots) */
 int so_event_init(SoEvent* e)

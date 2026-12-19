@@ -210,12 +210,36 @@ uint32_t __OSMaskInterrupts(uint32_t mask)
     return old;
 }
 
+static volatile uint32_t s_vi_hold; /* (1.2.71) so_vi_irq_hold's holders: the client lock's, in a match */
+
 uint32_t __OSUnmaskInterrupts(uint32_t mask)
 {
     uint32_t old = s_masked;
+    uint32_t on = ogc_mask(mask);
     s_masked &= ~mask;
-    KIrqEnable(ogc_mask(mask));
+    if (s_vi_hold) {
+        on &= ~IM_PI_VI; /* on again when the hold ends (so_vi_irq_release) */
+    }
+    KIrqEnable(on);
     return old;
+}
+
+void so_vi_irq_hold(void)
+{
+    PPCIrqState level = PPCIrqLockByMsr();
+    if (s_vi_hold++ == 0) {
+        KIrqDisable(IM_PI_VI);
+    }
+    PPCIrqUnlockByMsr(level);
+}
+
+void so_vi_irq_release(void)
+{
+    PPCIrqState level = PPCIrqLockByMsr();
+    if (s_vi_hold != 0 && --s_vi_hold == 0 && !(ogc_mask(s_masked) & IM_PI_VI)) {
+        KIrqEnable(IM_PI_VI); /* as the game last left it */
+    }
+    PPCIrqUnlockByMsr(level);
 }
 
 /* melee_wii.h's deferred work */

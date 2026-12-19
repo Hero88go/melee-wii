@@ -25,6 +25,8 @@
 #include "so_dual.h"
 #include "string.h"
 #include "enet/enet.h"
+static void lock_c(void);
+static void unlock_c(void);
 
 static void load_rumble(void);
 static void load_delay(void);
@@ -326,7 +328,7 @@ static void begin_search(void)
 	memset(&servers, 0, sizeof(servers));
 	SO_TRACE(SO_THREAD_NET);
 	SO_STEP("mm resolve");
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	res = wait_for_address();
 	if (res == 0 && !yougame())	/* (YouGame's servers: so_ygws.c resolves them) */
 		res = resolve_with_retries(host, &servers.mm_addr);
@@ -341,7 +343,7 @@ static void begin_search(void)
 			so_log("client: could not resolve the STUN server %s", stun_servers[i].host);
 		}
 	}
-	so_mutex_lock(&c.lock);
+	lock_c();
 	SO_TRACE(SO_THREAD_NET);
 	if (c.cancel_requested || c.search_requested)
 		return;	/* superseded while resolving */
@@ -529,6 +531,31 @@ static void update_status(void)
 }
 
 static int in_match(void);
+/* (1.2.71) The client lock. In a match its holder keeps the VI interrupt off from before it takes the lock until
+ * after it gives it back: Slippi's input code runs there and read what the holder was halfway through writing (a
+ * desync without a rollback). The retrace waits for the holder (under a millisecond in a match), never a frame.
+ * Inside an interrupt (the input code itself, over a holder) nothing is held and the holder's flag is left alone. */
+static int s_vi_held;	/* the holder's: it holds the VI interrupt off */
+static void lock_c(void)
+{
+	int hold = !so_in_interrupt() && in_match();
+	if (hold)
+		so_vi_irq_hold();
+	so_mutex_lock(&c.lock);
+	if (!so_in_interrupt())
+		s_vi_held = hold;
+}
+static void unlock_c(void)
+{
+	int release = 0;
+	if (!so_in_interrupt()) {
+		release = s_vi_held;
+		s_vi_held = 0;
+	}
+	so_mutex_unlock(&c.lock);
+	if (release)
+		so_vi_irq_release();	/* after the unlock: a retrace waiting since the hold fires now, over no holder */
+}
 
 static u32 NetworkThread(void *unused)
 {
@@ -547,7 +574,7 @@ static u32 NetworkThread(void *unused)
 			so_event_wait(&c.wake, wait);
 
 		SO_TRACE(SO_THREAD_NET);
-		so_mutex_lock(&c.lock);
+		lock_c();
 		t_held = so_time_us();
 		if (c.cancel_requested) {
 			c.cancel_requested = 0;
@@ -574,7 +601,7 @@ static u32 NetworkThread(void *unused)
 				s_hold_step = now - t_step;
 			}
 		}
-		so_mutex_unlock(&c.lock);
+		unlock_c();
 
 		forward_logs();
 		so_exi_save_history();	/* after a search added a code (an SD write; not in a game) */
@@ -654,9 +681,9 @@ int so_client_init(void)
 			NET_THREAD_PRIORITY) < 0)
 		return -4;
 
-	so_mutex_lock(&c.lock);
+	lock_c();
 	set_state(res == 0 ? SO_CLIENT_IDLE : SO_CLIENT_OFF);
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	SO_PHASE(res < 0 ? "no account" : "idle");
 	if (res < 0)
 		return -5;
@@ -783,11 +810,11 @@ const SoUser *so_client_user(void)
 
 int so_client_set_doubles(int on)
 {
-	so_mutex_lock(&c.lock);
+	lock_c();
 	if (s_doubles != (on ? 1 : 0))
 		so_log("client: the Online menu chose %s", on ? "Doubles" : "a 1v1 row");
 	s_doubles = on ? 1 : 0;
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	return 0;
 }
 
@@ -799,9 +826,9 @@ int so_client_doubles(void)
 int so_client_search_mode(void)
 {
 	int mode;
-	so_mutex_lock(&c.lock);
+	lock_c();
 	mode = c.search_requested || c.state != SO_CLIENT_IDLE ? c.search.mode : -1;
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	return mode;
 }
 
@@ -809,7 +836,7 @@ void so_client_find_match(const SoSearch *asked)
 {
 	SoSearch doubles;
 	const SoSearch *search = asked;
-	so_mutex_lock(&c.lock);
+	lock_c();
 	/* Doubles (YouGame's page): the codeset's Unranked select, played as Melee Unlocked's Doubles row
 	 * (so_yg_dbl.h) on the Teams mode's 4-player match */
 	if (s_doubles && asked->mode == SO_MODE_UNRANKED && s_page == SO_PROVIDER_YOUGAME_ID) {
@@ -870,13 +897,13 @@ void so_client_find_match(const SoSearch *asked)
 		c.error[0] = '\0';
 		set_state(SO_CLIENT_SEARCHING);
 	}
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	so_event_signal(&c.wake);
 }
 
 void so_client_cancel(void)
 {
-	so_mutex_lock(&c.lock);
+	lock_c();
 	if (c.state != SO_CLIENT_OFF) {
 		c.cancel_requested = 1;
 		c.search_requested = 0;
@@ -884,7 +911,7 @@ void so_client_cancel(void)
 		 * thread tears down. */
 		set_state(SO_CLIENT_IDLE);
 	}
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	so_event_signal(&c.wake);
 }
 
@@ -900,20 +927,20 @@ const char *so_client_beacon(void)
 
 void so_client_apply_settings(const char *text, u32 len)
 {
-	so_mutex_lock(&c.lock);
+	lock_c();
 	so_config_parse(&c.config, text, len);
 	so_config_apply_link(&c.config, c.link);	/* settings set back to auto */
 	so_step_pause_us = (u32)c.config.diag_step_pause_ms * 1000;
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 }
 
 int so_client_open_socket(u16 *port)
 {
 	int res;
-	so_mutex_lock(&c.lock);
+	lock_c();
 	res = open_session_socket();
 	*port = c.port;
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	return res;
 }
 
@@ -929,9 +956,9 @@ SoClientState so_client_state(void)
 
 void so_client_error(char *out, int size)
 {
-	so_mutex_lock(&c.lock);
+	lock_c();
 	strlcpy(out, c.state == SO_CLIENT_ERROR ? c.error : "", size);
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 }
 
 const SoMatchResult *so_client_match(void)
@@ -941,12 +968,12 @@ const SoMatchResult *so_client_match(void)
 
 void so_client_lock(void)
 {
-	so_mutex_lock(&c.lock);
+	lock_c();
 }
 
 void so_client_unlock(void)
 {
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 }
 
 /* ---- the service, switched from the Online Play screen (Z) -------------- */
@@ -993,7 +1020,7 @@ static void cancel_for_switch(void)
 int so_client_switch_provider(int provider)
 {
 	SoSwitchResult res;
-	so_mutex_lock(&c.lock);
+	lock_c();
 	res = so_provider_check(c.state == SO_CLIENT_OFF, in_match(), s_have_account, s_page, provider);
 	if (res == SO_SWITCH_OK) {
 		cancel_for_switch();
@@ -1004,7 +1031,7 @@ int so_client_switch_provider(int provider)
 	} else if (res != SO_SWITCH_SAME) {
 		so_log("client: no switch to %s (%d)", so_provider_name(provider), (int)res);
 	}
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	so_event_signal(&c.wake);
 	return (int)res;
 }
@@ -1012,7 +1039,7 @@ int so_client_switch_provider(int provider)
 int so_client_set_unranked(int provider)
 {
 	SoSwitchResult res;
-	so_mutex_lock(&c.lock);
+	lock_c();
 	res = so_provider_check(c.state == SO_CLIENT_OFF, in_match(), s_have_account,
 		so_client_unranked_provider(), provider);
 	if (res == SO_SWITCH_OK) {
@@ -1020,7 +1047,7 @@ int so_client_set_unranked(int provider)
 		s_unranked = provider == s_page ? -1 : (s8)provider;
 		so_log("client: Unranked searches %s", so_provider_name(provider));
 	}
-	so_mutex_unlock(&c.lock);
+	unlock_c();
 	so_event_signal(&c.wake);
 	return (int)res;
 }

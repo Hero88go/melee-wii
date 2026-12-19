@@ -44,6 +44,10 @@ typedef struct {
 int so_mutex_init(SoMutex *m);
 void so_mutex_lock(SoMutex *m);
 void so_mutex_unlock(SoMutex *m);
+/* (1.2.71) inside an interrupt; the VI interrupt (where Slippi's input code runs) held off and let go (counted) */
+int so_in_interrupt(void);
+void so_vi_irq_hold(void);
+void so_vi_irq_release(void);
 
 /* A wake-up event: any thread may signal it, one thread waits on it with a
  * timeout. Signals coalesce (a waiter wakes once for several signals), so

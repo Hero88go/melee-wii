@@ -11,6 +11,7 @@
 #include "so_config.h"
 #include "so_logsend.h"
 #include "so_platform.h"
+#include "so_client.h"
 #include "so_socket.h"
 #include "so_tls.h"
 #include "so_util.h"
@@ -498,6 +499,13 @@ static int device_signin(u32 id)
 	while (!stopped(id) && (s32)(so_time_ms() - until) < 0) {
 		char error[32];
 		nap(id, wait);
+		/* (1.2.70) never during a match: each poll is a TLS connection, and one every 5 s ran through whole
+		 * matches (CO 12-19). It goes on after the match, while the code is still good. */
+		if (so_client_in_match()) {
+			so_log("yg: the sign-in waits for the match to end");
+			while (!stopped(id) && so_client_in_match())
+				nap(id, 1000);
+		}
 		if (stopped(id))
 			break;
 		so_snprintf(form, sizeof(form),

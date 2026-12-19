@@ -129,5 +129,6 @@ void so_client_take_hold_us(u32 *total, u32 *send, u32 *step_us);
 /* Guards every so_np_* call made outside the network thread. */
 void so_client_lock(void);
 void so_client_unlock(void);
+int so_client_in_match(void);
 
 #endif

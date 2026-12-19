@@ -971,6 +971,12 @@ static int in_match(void)
 	return c.state == SO_CLIENT_CONNECTING || c.state == SO_CLIENT_CONNECTED;
 }
 
+/* (1.2.70) for the YouGame sign-in's poll: not while a match is on */
+int so_client_in_match(void)
+{
+	return in_match();
+}
+
 /* The lock held: a search of the old service (or its room, after a match)
  * ends on the network thread; begin_search, if it is resolving, sees
  * cancel_requested and gives up */

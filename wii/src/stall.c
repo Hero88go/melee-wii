@@ -226,6 +226,10 @@ void melee_wii_stall_tick(void* user)
             melee_wii_guard_check(); /* (1.2.68) about once a second */
         }
     }
+    {
+        void melee_wii_mutex_guard_report(void);
+        melee_wii_mutex_guard_report(); /* (1.2.69) */
+    }
     sound_move_watch();
     align_note();
     irq_stack_note();

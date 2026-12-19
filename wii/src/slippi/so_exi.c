@@ -728,6 +728,8 @@ void melee_wii_screen_mark(unsigned int n) __attribute__((weak));
 #define MARK(n) (melee_wii_screen_mark ? melee_wii_screen_mark(n) : (void) 0)
 
 static u32 s_reentries; /* (reentered_b0, below) */
+static volatile int s_b0_running;	/* (1.2.69) an 0xB0 in progress: one more is nested, whatever came before */
+static u32 s_b0_inflight_nested;
 /* The raw pad queue (HSD's PadLibData raw reads: size, -, index, count) */
 #define RAW_PADS_ADDR 0x804C1F78u
 void melee_wii_pacing_start(void) __attribute__((weak));
@@ -827,8 +829,15 @@ static void log_game(void)
 		so_log("game traffic: the network thread held the lock up to %u us (sending pads %u us, the connection's step %u us)",
 			(unsigned)hold, (unsigned)hold_send, (unsigned)hold_step);
 	}
+	{
+		extern u32 melee_wii_mutex_irq_relocks(void) __attribute__((weak));
+		if (melee_wii_mutex_irq_relocks)
+			so_log("game: Slippi's input code came over a thread holding its lock %u times so far (went on, no second lock)",
+				(unsigned)melee_wii_mutex_irq_relocks());
+	}
 	if (s_reentries)
-		so_log("game: Slippi's input code entered again %u times (inner calls skipped)", (unsigned)s_reentries);
+		so_log("game: Slippi's input code entered again %u times (inner calls skipped; %u of them before the outer's answer)",
+			(unsigned)s_reentries, (unsigned)s_b0_inflight_nested);
 	if (s_lag_skips)
 		so_log("game: %u pad reads waited for the game to take the last one", (unsigned)s_lag_skips);
 	if (s_sums.late)
@@ -940,6 +949,7 @@ static void on_online_inputs(const u8 *p)
 		so_rollback_start_game();
 		MARK(53);
 		s_reentries = 0;
+		s_b0_inflight_nested = 0;
 		s_lag_skips = s_lag_run = 0;
 		s_input_waits = s_sync_waits = 0;
 		if (melee_wii_pacing_start)
@@ -2066,7 +2076,8 @@ u32 so_exi_last_commands(void)
 static int reentered_b0(const u8 *request, u8 prev_cmd, int prev_read, int prev_answer)
 {
 	s32 frame = (s32)so_get_u32(request + 1);
-	int nested = prev_cmd == CMD_ONLINE_INPUTS && !prev_read && prev_answer;
+	int inflight = s_b0_running;
+	int nested = inflight || (prev_cmd == CMD_ONLINE_INPUTS && !prev_read && prev_answer);
 	/* (the game also asks for a frame again after its "go on", legitimately,
 	 * after a rollback; a reentry comes while the outer call still runs:
 	 * within a few hundred us of its answer. Once per frame, so that a
@@ -2076,14 +2087,30 @@ static int reentered_b0(const u8 *request, u8 prev_cmd, int prev_read, int prev_
 	u8 *r;
 	if (!nested && !again)
 		return 0;
-	if (nested)
+	/* the outer call's answer buffer as it stands (filled or being filled): put back after the inner read */
+	int keep = nested && x.big != NULL && x.resp == x.big;
+	if (inflight && !keep) {
+		/* the outer call has not taken the buffer yet: nothing to put back, and nothing to give but SKIP */
+		r = answer(RXB_SIZE);
+		if (!r)
+			return 1;	/* never the outer's lock again: no answer is the game's own "nothing yet" */
+		memcpy(r, s_last_b0, RXB_SIZE);
+		r[0] = RESP_SKIP;
+		s_restore_outer = 0;
+		s_b0_inflight_nested++;
+		s_reentries++;
+		return 1;
+	}
+	if (keep)
 		memcpy(s_outer_b0, x.resp, RXB_SIZE);
 	r = answer(RXB_SIZE);
 	if (!r)
-		return 0;
-	memcpy(r, nested ? s_outer_b0 : s_last_b0, RXB_SIZE);
+		return inflight;	/* (in progress: never run the outer's code again) */
+	memcpy(r, (nested && !inflight) ? s_outer_b0 : s_last_b0, RXB_SIZE);
 	r[0] = RESP_SKIP;
-	s_restore_outer = nested;
+	s_restore_outer = keep;
+	if (inflight)
+		s_b0_inflight_nested++;
 	if (again)
 		s_again_frame = frame;
 	s_reentries++; /* (the game's summary has the count) */
@@ -2115,7 +2142,9 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	switch (cmd) {
 	case CMD_ONLINE_INPUTS:
 		if (!reentered_b0(request, prev_cmd, prev_read, prev_answer)) {
+			s_b0_running = 1;
 			on_online_inputs(request);
+			s_b0_running = 0;
 			PHASE(FB_OTHER, 0, 0);
 		}
 		break;

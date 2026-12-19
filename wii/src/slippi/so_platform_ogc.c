@@ -178,12 +178,24 @@ int so_event_init(SoEvent* e)
     return 0;
 }
 
+#include <tuxedo/ppc/intrinsics.h>
+/* (1.2.69) The pads' interrupt signals too (the pads' queue to the network thread), over whichever thread it
+ * interrupted: perhaps this one, inside this very call, holding the lock. There the lock is only tried: when
+ * anyone holds it the event is marked and signalled without it (the outer call, or the waiter's next look,
+ * sees the mark). A second lock by the interrupted thread stopped the Wii (1.2.68). */
 void so_event_signal(SoEvent* e)
 {
-    LWP_MutexLock((mutex_t) e->queue);
+    int locked = 1;
+    if (PPCIsInExcpt()) {
+        locked = LWP_MutexTryLock((mutex_t) e->queue) == 0;
+    } else {
+        LWP_MutexLock((mutex_t) e->queue);
+    }
     e->pending = 1;
     LWP_CondSignal((cond_t) e->slots[0]);
-    LWP_MutexUnlock((mutex_t) e->queue);
+    if (locked) {
+        LWP_MutexUnlock((mutex_t) e->queue);
+    }
 }
 
 int so_event_wait(SoEvent* e, u32 timeout_us)

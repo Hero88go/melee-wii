@@ -283,6 +283,7 @@ add_library(melee_port_ogc STATIC
     "${_melee_root}/wii/src/mmu_track.c"
     "${_melee_root}/wii/src/copy.c"
     "${_melee_root}/wii/src/stall.c"
+    "${_melee_root}/wii/src/mutex_guard.c"
     "${_melee_root}/wii/src/wifi.c"
     "${_melee_root}/wii/src/diag_dirty.c"
     "${_melee_root}/wii/src/diag_watch.c"
@@ -397,7 +398,7 @@ if(MELEE_ORIG_CODE)
         wiilib::platform wiilib::gcm ${DEVKITPRO}/portlibs/ppc/lib/libz.a)
     target_link_options(melee PRIVATE
         -Wl,-Map,${CMAKE_BINARY_DIR}/melee.map
-        -Wl,--wrap=vsnprintf
+        -Wl,--wrap=vsnprintf -Wl,--wrap=KMutexLock -Wl,--wrap=KMutexUnlock
         # (the port runs in MEM2, the game in MEM1: the linker adds long
         # branches where the port's code calls the game's)
         -Wl,--relax
@@ -414,7 +415,7 @@ else()
         -Wl,--end-group
         wiilib::platform wiilib::gcm ${DEVKITPRO}/portlibs/ppc/lib/libz.a)
     target_link_options(melee PRIVATE -Wl,-Map,${CMAKE_BINARY_DIR}/melee.map
-        -Wl,--wrap=vsnprintf)
+        -Wl,--wrap=vsnprintf -Wl,--wrap=KMutexLock -Wl,--wrap=KMutexUnlock)
 
     # The game's data where the GameCube's DOL has it (wii/tools/data_layout.py):
     # the sources rely on its order and its alignment. The script is devkitPPC's

@@ -148,6 +148,15 @@ static void host_part(const char *address, char *out, int size)
 	out[n] = '\0';
 }
 
+/* (1.2.72) " (Wii test)" at a name's end reads " (Wii)" (owner 12-19) */
+static void wii_label(char *name)
+{
+	static const char from[] = " (Wii test)";
+	size_t n = strlen(name), f = sizeof(from) - 1;
+	if (n >= f && strcmp(name + n - f, from) == 0)
+		strcpy(name + n - f, " (Wii)");
+}
+
 static void read_player(const SoJson *el, SoMmPlayer *p)
 {
 	SoJson chat, item;
@@ -156,6 +165,7 @@ static void read_player(const SoJson *el, SoMmPlayer *p)
 	p->is_local = (u8)so_json_get_bool(el, "isLocalPlayer", 0);
 	so_json_get_string(el, "uid", p->uid, sizeof(p->uid), "");
 	so_json_get_string(el, "displayName", p->display_name, sizeof(p->display_name), "");
+	wii_label(p->display_name);
 	so_json_get_string(el, "connectCode", p->connect_code, sizeof(p->connect_code), "");
 	p->port = (u8)so_json_get_long(el, "port", 0);
 	p->is_bot = (u8)so_json_get_bool(el, "isBot", 0);

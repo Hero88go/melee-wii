@@ -263,6 +263,15 @@ void so_config_parse(SoConfig *config, const char *text, u32 len)
 	}
 }
 
+/* (1.2.72) " (Wii test)" at a name's end reads " (Wii)" (owner 12-19) */
+static void wii_label(char *name)
+{
+	static const char from[] = " (Wii test)";
+	size_t n = strlen(name), f = sizeof(from) - 1;
+	if (n >= f && strcmp(name + n - f, from) == 0)
+		strcpy(name + n - f, " (Wii)");
+}
+
 int so_user_parse(SoUser *user, const char *text, u32 len)
 {
 	SoJson doc;
@@ -279,6 +288,7 @@ int so_user_parse(SoUser *user, const char *text, u32 len)
 	so_json_get_string(&doc, "playKey", user->play_key, sizeof(user->play_key), "");
 	so_json_get_string(&doc, "connectCode", user->connect_code, sizeof(user->connect_code), "");
 	so_json_get_string(&doc, "displayName", user->display_name, sizeof(user->display_name), "");
+	wii_label(user->display_name);
 	if (!user->uid[0] || !user->play_key[0] || !strchr(user->connect_code, '#'))
 		return -2;
 	return 0;

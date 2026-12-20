@@ -16,6 +16,8 @@ static MgNote s_notes[MG_NOTES];
 static volatile u32 s_written, s_read, s_counts[6];
 static struct { KMutex* m; u32 extra; } s_relocks[8];
 static volatile u32 s_irq_relocks; /* (fix98c) */
+static volatile u32 s_irq_foreign; /* (1.2.72) */
+u32 melee_wii_mutex_irq_foreign(void) { return s_irq_foreign; }
 u32 melee_wii_mutex_irq_relocks(void) { return s_irq_relocks; }
 
 static void note(u32 kind, KMutex* m)
@@ -79,6 +81,13 @@ void __wrap_KMutexLock(KMutex* m)
         } else {
             note(MG_RELOCK, m);
         }
+        return;
+    }
+    if (m->owner != NULL && PPCIsInExcpt()) {
+        /* (1.2.72) in an interrupt, held by another thread: libogc cannot wait here, and its try corrupted the
+         * scheduler (the interrupted thread queued behind a lock it never asked for) */
+        IRQ_Restore(level);
+        s_irq_foreign++;
         return;
     }
     IRQ_Restore(level);

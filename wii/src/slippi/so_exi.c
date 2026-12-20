@@ -834,6 +834,12 @@ static void log_game(void)
 		if (melee_wii_mutex_irq_relocks)
 			so_log("game: Slippi's input code came over a thread holding its lock %u times so far (went on, no second lock)",
 				(unsigned)melee_wii_mutex_irq_relocks());
+		{
+			extern u32 melee_wii_mutex_irq_foreign(void) __attribute__((weak));
+			if (melee_wii_mutex_irq_foreign)
+				so_log("game: a lock held by another thread was asked for in an interrupt %u times so far (went on, never queued)",
+					(unsigned)melee_wii_mutex_irq_foreign());
+		}
 	}
 	if (s_reentries)
 		so_log("game: Slippi's input code entered again %u times (inner calls skipped; %u of them before the outer's answer)",

@@ -204,6 +204,14 @@ int slippi_account(char* name, int name_size, char* code, int code_size)
         if (json_string(json, "uid", uid, sizeof(uid)) == 0 && uid[0] &&
             json_string(json, "playKey", key, sizeof(key)) == 0 && key[0]) {
             json_string(json, "displayName", name, name_size);
+            {
+                /* (1.2.72) " (Wii test)" at the end reads " (Wii)" */
+                static const char from[] = " (Wii test)";
+                size_t n = strlen(name), f = sizeof(from) - 1;
+                if (n >= f && strcmp(name + n - f, from) == 0) {
+                    strcpy(name + n - f, " (Wii)");
+                }
+            }
             json_string(json, "connectCode", code, code_size);
         }
         memset(key, 0, sizeof(key));

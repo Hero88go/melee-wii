@@ -4,6 +4,7 @@
  * which this follows; byte layouts are in docs/EXI_DEVICE_SPEC.md (repository root).
  */
 #define SO_FILE_ID "exi"
+#include "so_sums.h"
 #include "so_wii.h"
 #include "../frame_budget.h"
 /* Host fixtures link without the Wii video driver. */
@@ -606,6 +607,7 @@ static struct {
 	int logged;
 	s32 late_frame;	/* the last of the opponent's taken as the frame before's */
 	u32 late;
+	SoSumFilter filter[SO_REMOTE_MAX]; /* (1.2.76: so_sums.h) */
 } s_sums;
 
 /* The opponent's latest checksum and its frame, for the game.
@@ -636,6 +638,14 @@ static void remote_sum(int remote, s32 *frame, u32 *sum)
 			s_sums.late++;
 		}
 		f--;
+	}
+	{
+		int ff = (int)f;
+		unsigned int ss = s;
+		int have = f > 0 && s_sums.frame[f % SUMS] == f;
+		so_sum_filter(&s_sums.filter[remote], have, have ? s_sums.sum[f % SUMS] : 0, &ff, &ss);
+		f = ff;
+		s = ss;
 	}
 	*frame = f;
 	*sum = s;
@@ -846,6 +856,13 @@ static void log_game(void)
 			(unsigned)s_reentries, (unsigned)s_b0_inflight_nested);
 	if (s_lag_skips)
 		so_log("game: %u pad reads waited for the game to take the last one", (unsigned)s_lag_skips);
+	{
+		unsigned int alone = 0;
+		for (int i = 0; i < SO_REMOTE_MAX; i++)
+			alone += s_sums.filter[i].alone;
+		if (alone)
+			so_log("game: %u of the opponent's checksums differed alone, the next agreed (no desync)", alone);
+	}
 	if (s_sums.late)
 		so_log("game: %u of the opponent's checksums came under the next frame's number (the last at frame %d)",
 			(unsigned)s_sums.late, (int)s_sums.late_frame);

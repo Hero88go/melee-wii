@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #ifndef MELEE_WII_VERSION /* (the host tests set their own) */
-#define MELEE_WII_VERSION "1.2.72"
+#define MELEE_WII_VERSION "1.2.73"
 #endif
 /* Where the launcher looks for newer releases (launcher/update.c): the YouGame build's page, a
  * file shaped as GitHub's latest-release answer (tag_name, assets: name, browser_download_url,
@@ -53,6 +53,7 @@ typedef struct LauncherSettings {
     int auto_update;  /* a newer release found at start is installed by itself (launcher/ui.c), on */
     int dev_tag;      /* the developers' DEV tag in game (hud.c), off */
     int css_code;     /* the character select's Bailey / Walter code (hud.c), off */
+    int channel;      /* (1.2.73) the Wii Menu channel installed or updated at the launcher's start (launcher/channel.c), on */
 } LauncherSettings;
 
 void launcher_mod_start(const LauncherSettings* s, void (*progress)(const char* name, int done, int total));

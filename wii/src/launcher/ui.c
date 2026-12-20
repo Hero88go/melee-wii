@@ -1005,6 +1005,8 @@ static void settings(LauncherSettings* s)
           "Install a newer version by itself when the launcher starts." },
         { NULL, "Game from", GAME_FROM, 2, &s->game_from,
           "Where your Melee image is looked for first: /games (or a folder in it) or /apps/melee-unlocked." },
+        { NULL, "Wii Menu channel", ON_OFF, 2, &s->channel,
+          "Keep the Melee Unlocked channel on the Wii Menu: added or updated when the launcher starts." },
         { "Slippi Online", "Rumble", ON_OFF, 2, &rumble,
           "Controller rumble in online games." },
         { NULL, "Delay frames", DELAY, 5, &delay,
@@ -1507,6 +1509,10 @@ int launcher_ui(LauncherSettings* s)
         s->provider = 1;
     }
     versions_restore_auto_update(s);
+    {
+        void launcher_channel_ensure(int enabled);
+        launcher_channel_ensure(s->channel); /* (1.2.73) the Wii Menu channel, installed or updated */
+    }
     s_item_count = 0;
     int skip = s->skip && s_disc_state == 0 && !b_held();
     if (skip && s->auto_update) {

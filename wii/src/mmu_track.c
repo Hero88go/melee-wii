@@ -246,6 +246,31 @@ static void tlb_after(u32 cleared, u32 first)
     }
 }
 
+/* One page's Changed bit taken: cleared if it was set (1). Interrupts off from the first of a batch to
+ * melee_wii_mmu_take_end, which drops the TLB's copies. */
+int melee_wii_mmu_take(u32 ea)
+{
+    volatile u32* pte;
+    if (!s_on || ea < TRACK_LO || ea >= TRACK_HI) {
+        return 0;
+    }
+    pte = s_pte[(ea - TRACK_LO) >> 12];
+    line_flush(pte);
+    __asm__ volatile("sync" ::: "memory");
+    if (!(pte[1] & 0x80)) {
+        return 0;
+    }
+    pte[1] &= ~0x80u;
+    line_flush(pte);
+    return 1;
+}
+
+void melee_wii_mmu_take_end(void)
+{
+    __asm__ volatile("sync" ::: "memory");
+    tlb_flush_all();
+}
+
 /* Clears the Changed bits of the pages over [lo, hi): stores to them are
  * recorded again from now. After melee_wii_mmu_refresh. */
 void melee_wii_mmu_clear(u32 lo, u32 hi)

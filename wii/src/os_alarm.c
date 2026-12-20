@@ -187,7 +187,11 @@ void fn_800195FC(void);
 #define PAD_PERIOD (*(volatile OSTime*) 0x80432A30)
 u8 melee_wii_pad_queue_loop(void)
 {
+    void so_rollback_idle(int waiting) __attribute__((weak));
     u8 count = lb_80019894();
+    if (so_rollback_idle != NULL) {
+        so_rollback_idle(count == 0); /* (fix104) the next savestate's checks, while there is nothing to play */
+    }
     return melee_wii_pad_queue_watch(count, PAD_ALARM, PAD_PERIOD, (OSAlarmHandler) fn_800195FC);
 }
 

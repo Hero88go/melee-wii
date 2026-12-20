@@ -198,6 +198,13 @@ void launcher_channel_ensure(int enabled)
         free(wad);
         return;
     }
+    u32 views = 0;
+    u64 ios = 0x0000000100000000ULL | be32(wad + tmd_at + 0x188);
+    if (ES_GetNumTicketViews(ios, &views) < 0 || views == 0) {
+        so_log("channel: IOS%u is not on this Wii, the Wii Menu could not start it", (unsigned) ios);
+        free(wad);
+        return;
+    }
     int patched = patch_signature_checks();
     so_log("channel: installing version %d (the Wii has %d; IOS checks patched: %d)", want, have, patched);
     int rc = install(wad, size);

@@ -23,7 +23,7 @@ static int patch_signature_checks(void)
     if (*ahbprot != 0xFFFFFFFF) {
         return -1;
     }
-    *(volatile u16*) 0xCD8B420A = 2; /* MEM2 protection off for the IOS area */
+    *(volatile u16*) 0xCD8B420A = 0; /* MEM2 protection off (0, as WAD managers do; 2 left IOS write-protected) */
     static const u8 old_check[] = { 0x20, 0x07, 0x23, 0xA2 }, new_check[] = { 0x20, 0x07, 0x4B, 0x0B };
     int n = 0;
     for (u8* q = (u8*) 0x93400000; q < (u8*) 0x94000000 - 4; q += 2) {
@@ -31,7 +31,7 @@ static int patch_signature_checks(void)
             volatile u8* w = (volatile u8*) ((u32) q - 0x93400000 + 0xD3400000); /* written uncached */
             w[1] = 0x00;
             DCInvalidateRange((void*) ((u32) q & ~31u), 32);
-            n++;
+            if (w[1] == 0x00) n++; /* only a byte that reads back changed counts */
         }
     }
     return n;

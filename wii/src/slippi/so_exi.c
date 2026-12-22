@@ -739,6 +739,7 @@ void melee_wii_screen_mark(unsigned int n) __attribute__((weak));
 #define MARK(n) (melee_wii_screen_mark ? melee_wii_screen_mark(n) : (void) 0)
 
 static u32 s_reentries; /* (reentered_b0, below) */
+static u32 s_b0_restored, s_b0_repeats;	/* (1.2.83: restore_request, pad_already_sent) */
 static volatile int s_b0_running;	/* (1.2.69) an 0xB0 in progress: one more is nested, whatever came before */
 static u32 s_b0_inflight_nested;
 /* The raw pad queue (HSD's PadLibData raw reads: size, -, index, count) */
@@ -856,6 +857,9 @@ static void log_game(void)
 	if (s_reentries)
 		so_log("game: Slippi's input code entered again %u times (inner calls skipped; %u of them before the outer's answer)",
 			(unsigned)s_reentries, (unsigned)s_b0_inflight_nested);
+	if (s_b0_restored || s_b0_repeats)
+		so_log("game: the pad sent put back over a newer one %u times inside a call, %u times for a frame asked again",
+			(unsigned)s_b0_restored, (unsigned)s_b0_repeats);
 	if (s_lag_skips)
 		so_log("game: %u pad reads waited for the game to take the last one", (unsigned)s_lag_skips);
 	{
@@ -1036,6 +1040,94 @@ static u64 s_last_b0_us;	/* when the last 0xB0 was answered */
 static s32 s_again_frame;	/* the last frame a reentry after the read was skipped on */
 static u32 s_reentries;
 
+/* (1.2.83) The pad the game plays must be the one the opponent was sent. The game does not keep the pad it sent: after
+ * the answer it copies the pad in its transfer buffer into its delay ring (TriggerSendInput, section 8). Two ways that
+ * buffer held a newer pad by then, each a pad played a frame before the opponent plays it (the desyncs of rollback
+ * heavy matches; a console that saves and loads in 5 ms is behind often enough, the lab never was):
+ *  - a call inside the call (above) had filled the same buffer with its own newer reading before it was told to skip;
+ *  - a frame asked for again after its "go on" came with a new reading, under a frame number already sent.
+ * So the buffer is given back as it was sent, and a frame's pad is sent once. */
+#define B0_SIZE 28	/* the request: command, frame, finalized, checksum, delay, the pad (12), port, leaving */
+#define SENT_PADS 32
+static u8 s_b0_sent[B0_SIZE];	/* the outer (or last) call's request */
+static const u8 *s_b0_buffer;	/* where the game keeps it */
+static struct {
+	s32 frame;
+	u8 pad[GAME_PAD_SIZE];
+} s_sent_pads[SENT_PADS];
+
+/* (1.2.83) The main loop's own call (after a rollback, for the renew the retrace skipped) with the VI interrupt held
+ * off until the frame loop comes round again (os_alarm.c), so that a retrace never runs the same code inside it. Being
+ * told to skip was not enough: the inner call's "skip" lands in the buffer the outer reads its own answer from, and
+ * whichever way that goes, a pad goes through the delay ring once more or once less than the opponent was sent, and
+ * from then on this player's inputs are a frame early here. The retrace waits well under a millisecond. */
+static int s_b0_vi_held;
+static volatile u32 s_b0_vi_since;	/* ms */
+static u32 s_b0_vi_rescues;
+
+static int vi_let_go(void)
+{
+	if (!__atomic_exchange_n(&s_b0_vi_held, 0, __ATOMIC_ACQ_REL))
+		return 0;
+	so_vi_irq_release();
+	return 1;
+}
+
+void so_exi_loop_turn(void)
+{
+	if (!so_in_interrupt())
+		vi_let_go();
+}
+
+/* The network thread, each turn: a hold the frame loop never ended would stop the picture and the game for good. None
+ * lasts a millisecond; one of 20 is let go here. */
+void so_exi_hold_watch(void)
+{
+	if (__atomic_load_n(&s_b0_vi_held, __ATOMIC_ACQUIRE) && so_time_ms() - s_b0_vi_since > 20 && vi_let_go() &&
+	    s_b0_vi_rescues++ < 8)
+		so_log("exi: the VI interrupt was still held after 20 ms: let go (%u)", (unsigned)s_b0_vi_rescues);
+}
+
+static void hold_for_main_loop(void)
+{
+	if (!so_in_interrupt() && !__atomic_load_n(&s_b0_vi_held, __ATOMIC_ACQUIRE)) {
+		so_vi_irq_hold();
+		s_b0_vi_since = so_time_ms();
+		__atomic_store_n(&s_b0_vi_held, 1, __ATOMIC_RELEASE);
+	}
+}
+
+static void keep_request(const u8 *p)
+{
+	memcpy(s_b0_sent, p, B0_SIZE);
+	s_b0_buffer = p;
+}
+
+/* A nested call's end: the outer's request back where the inner's was written over it */
+static void restore_request(const u8 *p)
+{
+	if (p != s_b0_buffer)
+		return;
+	if (memcmp(p + TXB_PAD, s_b0_sent + TXB_PAD, GAME_PAD_SIZE) != 0)
+		s_b0_restored++;
+	memcpy((u8 *)p, s_b0_sent, B0_SIZE);
+}
+
+/* The pad for `frame` in the game's buffer: 1 if it went out already (then the one sent is put there) */
+static int pad_already_sent(s32 frame, const u8 *p)
+{
+	int k = (int)((u32)frame % SENT_PADS);
+	if (s_sent_pads[k].frame == frame) {
+		if (memcmp(p + TXB_PAD, s_sent_pads[k].pad, GAME_PAD_SIZE) != 0)
+			s_b0_repeats++;
+		memcpy((u8 *)p + TXB_PAD, s_sent_pads[k].pad, GAME_PAD_SIZE);
+		return 1;
+	}
+	s_sent_pads[k].frame = frame;
+	memcpy(s_sent_pads[k].pad, p + TXB_PAD, GAME_PAD_SIZE);
+	return 0;
+}
+
 static void on_online_inputs(const u8 *p)
 {
 	s32 frame = (s32)so_get_u32(p + 1), finalized = (s32)so_get_u32(p + 5);
@@ -1083,6 +1175,8 @@ static void on_online_inputs(const u8 *p)
 		MARK(53);
 		s_reentries = 0;
 		s_b0_inflight_nested = 0;
+		s_b0_restored = s_b0_repeats = 0;
+		memset(s_sent_pads, 0, sizeof(s_sent_pads));
 		s_lag_skips = s_lag_run = 0;
 		s_input_waits = s_sync_waits = 0;
 		if (melee_wii_pacing_start)
@@ -1267,11 +1361,12 @@ static void on_online_inputs(const u8 *p)
 			s_adj.last_pad = x.pend.extra;
 			delay++;
 		}
+		const int repeat = step == 0 && s_adj.changes == 0 && pad_already_sent(frame + delay, p);
 		pad.frame = frame + delay;
 		pad.checksum_frame = finalized;
 		pad.checksum = checksum;
 		memcpy(pad.pad, p + 14, SO_PAD_SIZE);
-		if (step >= 0) {
+		if (step >= 0 && !repeat) {
 			x.pend.pad = pad;	/* sent after the answer */
 			x.pend.has_pad = 1;
 			s_adj.last_pad = pad;
@@ -2202,6 +2297,7 @@ void so_exi_after_ack(void)
 
 void so_exi_other_write(void)
 {
+	so_exi_loop_turn();
 	x.has_resp = 0;
 	x.file_pending = 0;
 	x.game.replay_writes++;
@@ -2233,6 +2329,7 @@ static int reentered_b0(const u8 *request, u8 prev_cmd, int prev_read, int prev_
 	u8 *r;
 	if (!nested && !again)
 		return 0;
+	restore_request(request);
 	/* the outer call's answer buffer as it stands (filled or being filled): put back after the inner read */
 	int keep = nested && x.big != NULL && x.resp == x.big;
 	if (inflight && !keep) {
@@ -2270,6 +2367,8 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	int prev_read = x.answer_read;
 	int prev_answer = x.has_resp && !x.file_pending && x.resp == x.big && x.resp_len == RXB_SIZE;
 	s_last_cmds = (s_last_cmds << 8) | cmd;
+	if (cmd != CMD_ONLINE_INPUTS)
+		so_exi_loop_turn();	/* (the call is over: never held into the game's frame) */
 	melee_wii_irq_mark(0x100u | cmd);
 	init_once();
 	if (x.pend.valid)
@@ -2287,9 +2386,12 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	x.file_pending = 0;
 	switch (cmd) {
 	case CMD_ONLINE_INPUTS:
+		hold_for_main_loop();
 		if (!reentered_b0(request, prev_cmd, prev_read, prev_answer)) {
+			keep_request(request);
 			s_b0_running = 1;
 			on_online_inputs(request);
+			keep_request(request);	/* (as the answer leaves it) */
 			s_b0_running = 0;
 			PHASE(FB_OTHER, 0, 0);
 		}

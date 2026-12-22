@@ -199,6 +199,10 @@ void fn_800195FC(void);
 u8 melee_wii_pad_queue_loop(void)
 {
     void so_rollback_idle(int waiting) __attribute__((weak));
+    void so_exi_loop_turn(void) __attribute__((weak));
+    if (so_exi_loop_turn != NULL) {
+        so_exi_loop_turn(); /* (1.2.83) before the count: a retrace that waited fills the queue now */
+    }
     u8 count = lb_80019894();
     if (so_rollback_idle != NULL) {
         so_rollback_idle(count == 0); /* (fix104) the next savestate's checks, while there is nothing to play */

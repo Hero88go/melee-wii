@@ -34,6 +34,8 @@ u32 so_exi_request_size(u8 cmd);
 
 /* Handles one command; `request` starts with the command byte. */
 void so_exi_write(const u8 *request, u32 dma_len);
+void so_exi_hold_watch(void);	/* the network thread, each turn */
+void so_exi_loop_turn(void);	/* the frame loop, each turn (1.2.83: the VI interrupt back on after its own input call) */
 /* Copies the prepared answer into `out` (zero-padded to `len`) and returns
  * `len`. Returns 0, leaving `out` alone as Dolphin does, when no command
  * prepared one. The answer stays: a repeated read returns the same bytes. */

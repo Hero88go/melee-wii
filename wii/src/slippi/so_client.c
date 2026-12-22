@@ -572,6 +572,7 @@ static u32 NetworkThread(void *unused)
 		SO_TRACE(SO_THREAD_NET);
 		if (wait)
 			so_event_wait(&c.wake, wait);
+		so_exi_hold_watch();	/* (1.2.83) */
 
 		SO_TRACE(SO_THREAD_NET);
 		lock_c();

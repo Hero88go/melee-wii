@@ -138,6 +138,34 @@ WlResult wl_platform_fs_open(const char *path, WlPlatformFileMode mode, WlPlatfo
     return WL_OK;
 }
 
+/* (1.2.79) The USB drive dropped off the bus: every read fails and even opening the file again is refused (player logs
+ * 12-20 and 12-21), so reading on through the same connection never works. The storage driver is stopped and started
+ * again. The file system stays mounted; the caller opens its file again, as handles from before stay broken. A drive that comes
+ * back with another sector size or that was changed is not possible within these seconds without a hand on it. */
+static bool usb_restart(void) {
+    static volatile int busy;
+    if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) {
+        usleep(500000u); /* another reader is at it */
+        return true;
+    }
+    /* "Inserted" is not enough: the drive must give a sector again. */
+    static uint8_t sector[4096] __attribute__((aligned(32)));
+    bool up = false;
+    int tries = 0, seen = 0;
+    for (; tries < 20 && !up; tries++) { /* a drive that spins up again takes some seconds */
+        __io_usbstorage.shutdown();
+        usleep(250000u);
+        if (__io_usbstorage.startup() && __io_usbstorage.isInserted()) {
+            seen++;
+            up = __io_usbstorage.readSectors(0, 1, sector);
+        }
+    }
+    WL_LOG_W("FS", "usb: the drive stopped answering; restarted: %s (%d tries, found %d times, sector ends %02x%02x)",
+             up ? "it reads again" : "no answer", tries, seen, sector[510], sector[511]);
+    __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+    return up;
+}
+
 WlResult wl_platform_fs_read_at(WlPlatformFile *file, uint64_t offset, void *dst, uint32_t size) {
     if (file == NULL || !file->used || offset > 0xFFFFFFFFu) {
         return WL_ERR_ARG;
@@ -176,6 +204,13 @@ WlResult wl_platform_fs_read_at(WlPlatformFile *file, uint64_t offset, void *dst
             if (tries == 3 && file->path[0] != '\0') {
                 /* (1.2.66) a fresh handle, then small pieces, before giving up */
                 FILE *again = fopen(file->path, "rb");
+                int first = again != NULL ? 0 : errno;
+                if (again == NULL && path_device(file->path) == WL_DEVICE_USB && usb_restart()) {
+                    /* the old handle stays broken after the drive is back: a new one */
+                    again = fopen(file->path, "rb");
+                    WL_LOG_W("FS", "usb: opened before the restart: errno %d; after it: %s (errno %d)", first,
+                             again != NULL ? "yes" : "no", again != NULL ? 0 : errno);
+                }
                 if (again != NULL) {
                     fclose(file->f);
                     file->f = again;

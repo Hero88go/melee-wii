@@ -70,18 +70,18 @@ static void url_escape(const char *in, char *out, int size)
 	out[n] = '\0';
 }
 
-/* One POST of the log: over TLS (443) or plain (80). 0 when the collector
+/* One POST of the log: verified HTTPS only. 0 when the collector
  * said it has it. Its own connection each time (malloc'd): a stuck one never
  * holds the next attempt's. */
-static int post_buf(u32 addr, int tls, const char *hbuf, int head, const char *body, int len)
+static int post_buf(u32 addr, const char *hbuf, int head, const char *body, int len)
 {
 	char answer[64];
 	int n, ok;
 	SoTls *t = (SoTls *)malloc(sizeof(SoTls));
 	if (t == NULL)
 		return -1;
-	if (so_tls_open(t, SO_LOGSEND_HOST, addr, tls ? 443 : 80, tls, 10000) < 0) {
-		so_log("logsend: %s connection failed (%s)", tls ? "TLS" : "plain", so_tls_error_text(t));
+	if (so_tls_open(t, SO_LOGSEND_HOST, addr, 443, 1, 10000) < 0) {
+		so_log("logsend: %s connection failed (%s)", "TLS", so_tls_error_text(t));
 		free(t);
 		return -1;
 	}
@@ -96,11 +96,25 @@ static int post_buf(u32 addr, int tls, const char *hbuf, int head, const char *b
 	free(t);
 	ok = strncmp(answer, "HTTP/1.1 200", 12) == 0;
 	if (!ok)
-		so_log("logsend: %s: the collector did not confirm (%.20s)", tls ? "TLS" : "plain", answer);
+		so_log("logsend: %s: the collector did not confirm (%.20s)", "TLS", answer);
 	return ok ? 0 : -2;
 }
 
-static void send_current(const char *reason, u32 ticket)
+#define MANUAL "manual Wii report"
+static const char *s_notice;
+static u32 s_notice_time;
+static void notice(const char *msg)
+{
+    __atomic_store_n(&s_notice_time, so_time_ms(), __ATOMIC_RELEASE);
+    __atomic_store_n(&s_notice, msg, __ATOMIC_RELEASE);
+}
+const char *so_logsend_status(void)
+{
+    const char *msg = __atomic_load_n(&s_notice, __ATOMIC_ACQUIRE);
+    return msg && so_time_ms() - __atomic_load_n(&s_notice_time, __ATOMIC_ACQUIRE) < 30000 ? msg : NULL;
+}
+
+static int send_current(const char *reason, u32 ticket)
 {
 	/* The 64 KiB worker stack owns its snapshot. An old timed-out
 	 * connection cannot reuse another POST's headers or body. */
@@ -110,21 +124,20 @@ static void send_current(const char *reason, u32 ticket)
 	int len, head, how;
 	if (so_background_report_priority)
 		so_background_report_priority();
-	so_sleep_us(3000000);	/* the lines that follow the error, too */
+	if (strcmp(reason, MANUAL)) so_sleep_us(3000000);	/* the lines that follow the error, too */
 	if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) != ticket || defer_background_report(reason)) {
-		return;
+		return 0;
 	}
 	len = so_log_tail(body, sizeof(body));
+	if (len <= 0) return 0;
 	url_escape(reason, why, sizeof(why));
 	head = so_snprintf(header, sizeof(header),
 		"POST /log?v=%s&why=%s HTTP/1.1\r\nHost: %s\r\nUser-Agent: melee-wii\r\nContent-Type: text/plain\r\n"
 		"Content-Length: %d\r\nConnection: close\r\n\r\n", MELEE_WII_VERSION, why, SO_LOGSEND_HOST, len);
 	if (so_resolve(SO_LOGSEND_HOST, &addr) < 0) {
 		so_log("logsend: the log collector's name could not be looked up");
-		return;
+		return 0;
 	}
-	/* TLS first (a network that blocks or rewrites plain HTTP still lets it
-	 * through), plain HTTP when TLS fails */
 	/* three tries, a pause between (owner 12-11: logs more reliably; a Wi-Fi Wii's first try can fail) */
 	how = 0;
 	for (int attempt = 0; attempt < 3 && how == 0; attempt++) {
@@ -132,10 +145,8 @@ static void send_current(const char *reason, u32 ticket)
 			so_sleep_us(2000000);
 		if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) != ticket || defer_background_report(reason))
 			break;
-		if (post_buf(addr, 1, header, head, body, len) == 0)
+		if (post_buf(addr, header, head, body, len) == 0)
 			how = 1;
-		else if (!defer_background_report(reason) && post_buf(addr, 0, header, head, body, len) == 0)
-			how = 2;
 	}
 	/* owner 12-13: every game's log arrives. A game-over upload the network refused (a Wii whose
 	 * TLS kept failing as the next search began) keeps this snapshot and tries again between matches,
@@ -145,16 +156,15 @@ static void send_current(const char *reason, u32 ticket)
 		for (int wait = 1; wait <= 120 && how == 0; wait++) {
 			so_sleep_us(5000000);
 			if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) != ticket)
-				return;
+				return 0;
 			if ((melee_wii_match_active && melee_wii_match_active()) || wait % 4)
 				continue;
-			if (post_buf(addr, 1, header, head, body, len) == 0)
+			if (post_buf(addr, header, head, body, len) == 0)
 				how = 1;
-			else if (post_buf(addr, 0, header, head, body, len) == 0)
-				how = 2;
 		}
 	}
-	so_log("logsend: %u bytes of log %s", (unsigned)len, how == 1 ? "sent (TLS)" : how == 2 ? "sent (plain)" : "NOT sent");
+	so_log("logsend: %u bytes of log %s", (unsigned)len, how == 1 ? "sent (TLS)" : "NOT sent");
+	return how == 1;
 }
 
 static u32 SendThread(void *arg)
@@ -163,7 +173,9 @@ static u32 SendThread(void *arg)
 	char reason[64];
 	strlcpy(reason, s_why, sizeof(reason));
 	for (;;) {
-		send_current(reason, ticket);
+		int ok = send_current(reason, ticket);
+        if (!strcmp(reason, MANUAL) && __atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) == ticket)
+            notice(ok ? "Logs sent. Thank you!" : "Upload failed. Try again.");
 		u32 expected = ticket;
 		if (!__atomic_compare_exchange_n(&s_busy, &expected, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 			break;
@@ -185,7 +197,7 @@ static u32 SendThread(void *arg)
 }
 
 /* A given text (the last run's crash report, launcher/update.c), sent now
- * from the caller's thread: TLS, then plain. 0 when the collector has it. */
+ * from the caller's thread: HTTPS only. 0 when the collector has it. */
 int so_logsend_post_text(const char *why, const char *text, int len)
 {
 	char head[512], esc[200];
@@ -199,7 +211,7 @@ int so_logsend_post_text(const char *why, const char *text, int len)
 		"Content-Length: %d\r\nConnection: close\r\n\r\n", MELEE_WII_VERSION, esc, SO_LOGSEND_HOST, len);
 	if (so_resolve(SO_LOGSEND_HOST, &addr) < 0)
 		return -1;
-	if (post_buf(addr, 1, head, n, text, len) == 0 || post_buf(addr, 0, head, n, text, len) == 0) {
+	if (post_buf(addr, head, n, text, len) == 0) {
 		so_log("logsend: the last run's crash report sent (%d bytes)", len);
 		return 0;
 	}
@@ -214,11 +226,14 @@ int so_logsend_post_text(const char *why, const char *text, int len)
 void so_logsend_trigger(const char *why)
 {
 	u32 now = so_time_ms();
+	int manual = why && !strcmp(why, MANUAL);
 	int routine = why != NULL && strncmp(why, "online game over", 16) == 0;
 	if (defer_background_report(why))
 		return;
-	if (so_local_ip() == 0)
-		return;
+	if (so_local_ip() == 0) {
+        if (manual) notice("Offline. Check Wii network.");
+        return;
+    }
 	unsigned fault = why && !strcmp(why, "crash (live)") ? 2 :
 	                 why && !strcmp(why, "freeze (live)") ? 1 : 0;
 	if (fault)
@@ -232,6 +247,7 @@ void so_logsend_trigger(const char *why)
 	    !__atomic_compare_exchange_n(&s_busy, &current, ticket, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return;
 	const char *pending = take_fault();
+	if (manual && !pending) notice("Sending logs over HTTPS...");
 	if (pending) {
 		why = pending;
 		routine = 0;
@@ -244,10 +260,17 @@ void so_logsend_trigger(const char *why)
 	}
 	strlcpy(s_why, why ? why : "", sizeof(s_why));
 	if (so_thread_start(SendThread, (void *)(uintptr_t)ticket, NULL, 64 * 1024, 0) < 0) {
+		if (manual && !pending) notice("Cannot start. Try again.");
 		if (!strcmp(s_why, GAME_AND_UPDATE))
 			s_update_pending = 1;
 		if (pending)
 			__atomic_fetch_or(&s_pending_fault, !strcmp(pending, "crash (live)") ? 2u : 1u, __ATOMIC_RELEASE);
 		__atomic_compare_exchange_n(&s_busy, &ticket, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 	}
+}
+
+void so_logsend_manual(void)
+{
+    notice("Upload busy. Try again soon.");
+    so_logsend_trigger(MANUAL);
 }

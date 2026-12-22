@@ -35,16 +35,16 @@ const char* so_link_name(int link);
 enum { SO_LINK_WIRED = 1, SO_LINK_WIFI = 2 }; /* (slippi/so_link.h's SoLink) */
 
 /* The look */
-#define BG_TOP 0x0D1424
-#define BG_BOTTOM 0x1B2440
-#define PANEL 0x222C47
-#define PANEL_LIGHT 0x2C3858
-#define GOLD 0xF2C230
-#define GREEN 0x2ECC71
-#define RED 0xE5534B
-#define WHITE 0xF2F4F8
-#define GREY 0x9AA5BE
-#define DARK 0x141A2C
+#define BG_TOP 0x102842
+#define BG_BOTTOM 0x0B192D
+#define PANEL 0x1D3B57
+#define PANEL_LIGHT 0x284B68
+#define GOLD 0x83E4FF
+#define GREEN 0x78EDCE
+#define RED 0xFF9188
+#define WHITE 0xF6FBFF
+#define GREY 0xBBD3E6
+#define DARK 0x0A2034
 
 /* The NTSC 1.02 disc's MD5 (Nintendont's list, and Slippi's) */
 #define GALE01_R2_MD5 "0e63d4223b01d9aba596259dc155a174"
@@ -186,19 +186,22 @@ static void background(const char* title_right)
 {
     int x = left();
     gfx_gradient_v(0, 0, gfx_width(), gfx_height(), BG_TOP, BG_BOTTOM);
-    gfx_text(&font_title, x + 40, 28, WHITE, "Super Smash Bros. Melee");
-    gfx_text(&font_small, x + 42, 70, GREY, "for the Wii  \xC2\xB7  YouGame + Slippi Online  \xC2\xB7  " MELEE_WII_VERSION);
+    gfx_rect(0, 0, gfx_width(), 4, 0x54CFF6, 255);
+    gfx_text(&font_title, x + 40, 20, WHITE, "Melee Unlocked");
+    gfx_text(&font_small, x + 42, 59, GREY, "Wii   /   v" MELEE_WII_VERSION);
     if (title_right != NULL) {
         int w = gfx_text_width(&font_body_bold, title_right);
-        gfx_text(&font_body_bold, x + 600 - w, 40, GOLD, title_right);
+        gfx_round_rect(x + 568 - w, 26, w + 32, 36, 18, GOLD, 255);
+        gfx_text(&font_body_bold, x + 584 - w, 33, DARK, title_right);
     }
-    gfx_rect(x + 40, 96, 560, 2, GOLD, 200);
+    gfx_rect(x + 40, 80, 560, 1, 0x467292, 255);
 }
 
 static void footer(const char* hints)
 {
     int x = left();
-    gfx_rect(0, 444, gfx_width(), 36, DARK, 180);
+    gfx_rect(0, 444, gfx_width(), 36, DARK, 255);
+    gfx_rect(0, 444, gfx_width(), 1, 0x467292, 255);
     gfx_text(&font_small, x + 40, 452, GREY, hints);
 }
 
@@ -251,22 +254,22 @@ static int s_items[ITEM_COUNT], s_item_count;
 /* Melee Unlocked's launcher, on the Wii (owner 12-11: "make the launcher like Melee Unlocked's"): its
  * left rail (the mark, the pages, Bailey at the bottom), its colours (launcher.cpp's C_*), and the page
  * on the right: the chosen entry, its button in the launcher's accent, the status cards. */
-#define MU_RAIL_TOP 0x0B111E
-#define MU_RAIL_BOT 0x131B2C
-#define MU_CONTENT_TOP 0x171F30
-#define MU_CONTENT_BOT 0x111825
-#define MU_DIVIDER 0x27314A
-#define MU_TEXT 0xE7ECF5
-#define MU_DIM 0xB2C0D7
-#define MU_FAINT 0x98A9C4
-#define MU_NAV_ON 0x1F2A40
-#define MU_CARD 0x141C2C
-#define MU_CARD_BORDER 0x334060
-#define MU_ACC_HI 0x6375E8
-#define MU_ACC_LO 0x4C5FD5
-#define MU_OK 0x5AC88A
-#define MU_WARN 0xE5A84A
-#define MU_BAD 0xE06B5B
+#define MU_RAIL_TOP 0x132F4B
+#define MU_RAIL_BOT 0x09182C
+#define MU_CONTENT_TOP 0xF8FDFF
+#define MU_CONTENT_BOT 0xD2E9F5
+#define MU_DIVIDER 0x69D4F4
+#define MU_TEXT 0x102D49
+#define MU_DIM 0x3C5D77
+#define MU_FAINT 0x506F86
+#define MU_NAV_ON 0xECFAFF
+#define MU_CARD 0xFFFFFF
+#define MU_CARD_BORDER 0xAECFDF
+#define MU_ACC_HI 0x18B6E6
+#define MU_ACC_LO 0x057FAF
+#define MU_OK 0x009674
+#define MU_WARN 0xC96B00
+#define MU_BAD 0xC3384A
 #define RAIL_W 176
 
 /* The launcher's pictures, from sd:/apps/melee-unlocked/art (MEM2 is short on a real Wii, Seimy 12-11: in the
@@ -318,12 +321,13 @@ void launcher_art_free(void)
 
 static void card_status(int x, int y, const char* label, int ok, const char* text)
 {
-    u32 color = ok > 0 ? MU_OK : ok == 0 ? MU_BAD : ok == -2 ? MU_FAINT : MU_WARN;
+    u32 color = ok > 0 ? MU_OK : ok == 0 ? MU_BAD : ok == -2 ? 0xA1B5C3 : MU_WARN;
     gfx_round_rect(x, y + 7, 8, 8, 4, color, 255);
     gfx_text(&font_body, x + 18, y, MU_DIM, label);
     text_fit(&font_body, x + 124, y, MU_TEXT, text, gfx_width() - x - 178, 0);
 }
 
+static int confirm_logs;
 static void draw_main(int focus_index, const SlippiStatus* st)
 {
     static const char* const titles[ITEM_COUNT] = {
@@ -376,7 +380,9 @@ static void draw_main(int focus_index, const SlippiStatus* st)
     /* (16:9, owner 12-11: the rail at the screen's edge as on a PC, the page over the rest of the width) */
     gfx_gradient_v(0, 0, x + RAIL_W, gfx_height(), MU_RAIL_TOP, MU_RAIL_BOT);
     gfx_gradient_v(x + RAIL_W, 0, gfx_width() - x - RAIL_W, gfx_height(), MU_CONTENT_TOP, MU_CONTENT_BOT);
-    gfx_rect(x + RAIL_W - 1, 0, 1, gfx_height(), MU_DIVIDER, 255);
+    gfx_rect(x + RAIL_W - 2, 0, 2, gfx_height(), MU_DIVIDER, 255);
+    gfx_rect(RAIL_W, 0, gfx_width() - RAIL_W, 4, 0x52C7EC, 255);
+    gfx_rect(22, 119, RAIL_W - 44, 1, 0x406280, 255);
     if (s_mark.px != NULL) {
         gfx_image(s_mark.px, s_mark.w, s_mark.h, x + (RAIL_W - s_mark.w) / 2, 14, 1);
     } else {
@@ -386,10 +392,11 @@ static void draw_main(int focus_index, const SlippiStatus* st)
         int i = s_items[n], y = NAV_Y + n * NAV_PITCH;
         const char* name = i == ITEM_MOD && !s_mods[s_mod_pick].is_20xx ? "Modded Melee" : navs[i];
         if (n == focus_index) {
-            gfx_round_rect(x + 10, y, RAIL_W - 20, NAV_H, 8, MU_NAV_ON, 255);
-            gfx_round_rect(x + 10, y + 6, 4, 18, 2, MU_ACC_HI, 255);
+            gfx_round_rect(x + 10, y, RAIL_W - 20, NAV_H, 15, MU_ACC_HI, 255);
+            gfx_round_rect(x + 12, y + 2, RAIL_W - 24, NAV_H - 4, 13, MU_NAV_ON, 255);
+            gfx_round_rect(x + 18, y + 11, 8, 8, 4, MU_ACC_LO, 255);
         }
-        text_fit(&font_body, x + 28, y + 4, n == focus_index ? MU_TEXT : MU_DIM, name, RAIL_W - 40, 0);
+        text_fit(&font_body, x + 32, y + 4, n == focus_index ? MU_TEXT : 0xDCEFFC, name, RAIL_W - 40, 0);
         if (i == ITEM_UPDATE && update_state() == UPDATE_AVAILABLE) {
             gfx_round_rect(x + RAIL_W - 26, y + 11, 8, 8, 4, MU_WARN, 255);
         }
@@ -406,11 +413,11 @@ static void draw_main(int focus_index, const SlippiStatus* st)
     }
 
     /* the page: the chosen entry */
-    cx = RAIL_W + 32;
-    text_fit(&font_title, cx, 25, MU_TEXT,
+    cx = RAIL_W + 26;
+    text_fit(&font_title, cx, 21, MU_TEXT,
              focus_item == ITEM_MELEE ? (s_disc_state == 0 ? "Play Melee" : "Set up Melee") :
-             focus_item == ITEM_MOD && !s_mods[s_mod_pick].is_20xx ? "Modded Melee" : titles[focus_item], 600 - RAIL_W - 24 - 20, 0);
-    text_wrapped(&font_body, cx, 69, 23, MU_DIM, sub[focus_item], gfx_width() - cx - 40, 3);
+             focus_item == ITEM_MOD && !s_mods[s_mod_pick].is_20xx ? "Modded Melee" : titles[focus_item], gfx_width() - cx - 30, 0);
+    text_wrapped(&font_body, cx, 62, 22, MU_DIM, sub[focus_item], gfx_width() - cx - 28, 3);
     button = focus_item == ITEM_MELEE && s_disc_state != 0 ? "Setup guide"
              : focus_item == ITEM_MELEE || focus_item == ITEM_MOD ? "Play"
              : focus_item == ITEM_ONLINE                       ? "Play online"
@@ -420,28 +427,28 @@ static void draw_main(int focus_index, const SlippiStatus* st)
              : focus_item == ITEM_EXIT                         ? "Exit"
                                                                : "Open";
     {
-        int bw = gfx_text_width(&font_body_bold, button) + 80, by = 144;
-        if (bw < 180) {
-            bw = 180;
-        }
-        gfx_round_rect(cx - 3, by - 3, bw + 6, 52, 12, MU_ACC_HI, 60); /* the glow */
-        gfx_round_rect(cx, by, bw, 46, 10, MU_ACC_LO, 255);
-        gfx_round_rect(cx, by, bw, 23, 10, MU_ACC_HI, 255);
-        gfx_rect(cx, by + 13, bw, 12, MU_ACC_HI, 255);
-        gfx_gradient_v(cx + 2, by + 23, bw - 4, 21, MU_ACC_HI, MU_ACC_LO);
-        /* the controller's A: a green button with its letter (owner 12-11) */
-        gfx_round_rect(cx + 10, by + 9, 28, 28, 14, 0x0E7A3C, 255);
-        gfx_round_rect(cx + 11, by + 10, 26, 26, 13, 0x2ECC71, 255);
-        gfx_text_centered(&font_body_bold, cx + 24, by + 12, 0xFFFFFF, "A");
-        gfx_text(&font_body_bold, cx + (bw - gfx_text_width(&font_body_bold, button)) / 2 + 14, by + 12, 0xFFFFFF, button);
+        const int bw = gfx_width() - cx - 28, by = 137;
+        /* Large Wii-style action with the familiar GameCube A button. */
+        gfx_round_rect(cx, by + 3, bw, 48, 24, 0x97BCCC, 255);
+        gfx_round_rect(cx, by, bw, 48, 24, 0x00618F, 255);
+        gfx_round_rect(cx+2, by+2, bw-4, 44, 22, 0x007CA8, 255);
+        gfx_round_rect(cx+6, by+3, bw-12, 22, 11, 0x008DBB, 255);
+        gfx_round_rect(cx+20, by+3, bw-40, 2, 1, 0x6FDCFA, 225);
+        int start = cx + (bw - gfx_text_width(&font_body_bold, button) - 40)/2;
+        gfx_round_rect(start, by+9, 30, 30, 15, WHITE, 255);
+        gfx_round_rect(start+2, by+11, 26, 26, 13, 0x008562, 255);
+        gfx_text_centered(&font_body_bold, start+15, by+13, WHITE, "A");
+        gfx_text(&font_body_bold, start+40, by+13, WHITE, button);
     }
 
     /* the status cards */
     {
-        int cy = 211, cw = gfx_width() - cx - 40 > 600 ? 600 : gfx_width() - cx - 40;
+        int cy = 202, cw = gfx_width() - cx - 28;
         char path[128];
-        gfx_round_rect(cx - 1, cy - 1, cw + 2, 146, 10, MU_CARD_BORDER, 255);
-        gfx_round_rect(cx, cy, cw, 144, 10, MU_CARD, 255);
+        gfx_round_rect(cx - 1, cy - 1, cw + 2, 115, 18, MU_CARD_BORDER, 255);
+        gfx_round_rect(cx, cy, cw, 113, 18, MU_CARD, 255);
+        for (int i = 1; i < 4; i++)
+            gfx_rect(cx+18, cy+3+26*i, cw-36, 1, 0xE1EFF6, 255);
         {
             /* (owner 12-11: plainer) "Melee 1.02 NTSC  ·  game.iso": the version, then the file's name */
             const char* file = strrchr(s_disc_path, '/');
@@ -454,32 +461,53 @@ static void draw_main(int focus_index, const SlippiStatus* st)
             fit_string(&font_body, file, gfx_width() - cx - 192 - gfx_text_width(&font_body, line), 1, path, sizeof(path));
             snprintf(line + strlen(line), sizeof(line) - strlen(line), "%s", path);
         }
-        card_status(cx + 14, cy + 13, "Game file", s_disc_state == 0 && s_disc_revision == 2 ? 1 : s_disc_state == 0 ? -1 : 0,
+        card_status(cx + 14, cy + 5, "Game file", s_disc_state == 0 && s_disc_revision == 2 ? 1 : s_disc_state == 0 ? -1 : 0,
                     s_disc_state == 0 ? line : s_disc_state == -1 ? "Missing game.iso" : "Invalid disc image");
         if (st->have_account) {
             snprintf(line, sizeof(line), "%s (%s)", st->name, st->code);
         } else {
             snprintf(line, sizeof(line), "Not linked");
         }
-        card_status(cx + 14, cy + 45, "Slippi", st->have_account ? 1 : -2, line);
+        card_status(cx + 14, cy + 31, "Slippi", st->have_account ? 1 : -2, line);
         if (s_yg_signed_in) {
             snprintf(line, sizeof(line), "%s", s_yg_name[0] ? s_yg_name : "Signed in");
         }
-        card_status(cx + 14, cy + 77, "YouGame", s_yg_signed_in ? 1 : -2,
+        card_status(cx + 14, cy + 57, "YouGame", s_yg_signed_in ? 1 : -2,
                     s_yg_signed_in ? line : "Signed out");
         /* Keep the Wii connection test available from the account page. */
         if (update_net_state() == -1) {
-            card_status(cx + 14, cy + 109, "Network", 0, "Check Wii Settings");
+            card_status(cx + 14, cy + 83, "Network", 0, "Check Wii Settings");
         } else if (update_net_state() == 1) {
-            card_status(cx + 14, cy + 109, "Network", -1, "Connecting...");
+            card_status(cx + 14, cy + 83, "Network", -1, "Connecting...");
         } else {
-            card_status(cx + 14, cy + 109, "Network", s_link > 0 ? 1 : -1, s_link == SO_LINK_WIRED ? "Wired" : s_link == SO_LINK_WIFI ? "Wi-Fi" : "Checking...");
+            card_status(cx + 14, cy + 83, "Network", s_link > 0 ? 1 : -1, s_link == SO_LINK_WIRED ? "Wired" : s_link == SO_LINK_WIFI ? "Wi-Fi" : "Checking...");
         }
     }
-    gfx_text(&font_small, cx, 366, MU_DIM, "Melee Unlocked for Wii   v" MELEE_WII_VERSION);
-    gfx_text(&font_small, cx, 386, MU_FAINT, "Wii port by wize-logic");
-    gfx_text(&font_small, cx, 405, MU_FAINT, "YouGame integration by Hero88go and Seimy");
-    gfx_text(&font_small, cx, 444, MU_TEXT, "A  Select    X / +  Settings    Z / -  Info    Y  Help");
+    {
+        int w = gfx_width() - cx - 28;
+        const char *status = so_logsend_status();
+        u32 border = confirm_logs ? 0x0085BA : 0x78B8D4;
+        gfx_round_rect(cx, 331, w, 60, 28, 0xAECCDD, 255);
+        gfx_round_rect(cx, 328, w, 60, 28, border, 255);
+        gfx_round_rect(cx+2, 330, w-4, 56, 26, confirm_logs ? 0xDCF6FF : 0xF9FDFF, 255);
+        int mid = cx + w/2;
+        if (!confirm_logs && !status) {
+            int start = mid - 153;
+            gfx_round_rect(start, 343, 30, 30, 15, 0xB53950, 255);
+            gfx_text_centered(&font_body_bold, start+15, 347, WHITE, "B");
+            gfx_text(&font_body_bold, start+42, 336, MU_TEXT, "SEND LOGS");
+            gfx_text(&font_small, start+42, 360, MU_DIM, "so Hero or Seimy can fix the bugs.");
+        } else {
+            gfx_text_centered(&font_body_bold, mid, 336, MU_TEXT,
+                confirm_logs ? "Send recent online logs via HTTPS?" : status);
+            gfx_text_centered(&font_small, mid, 360, MU_DIM,
+                confirm_logs ? "A   Send       B   Cancel" : "B   Send logs");
+        }
+    }
+    gfx_text(&font_small, cx, 399, MU_FAINT, "Melee Unlocked for Wii   v" MELEE_WII_VERSION);
+    gfx_text(&font_small, cx, 418, MU_FAINT, "Wii by wize-logic   /   YouGame by Hero88go & Seimy");
+    gfx_rect(RAIL_W, 444, gfx_width()-RAIL_W, 36, 0x112C45, 255);
+    gfx_text(&font_small, cx, 452, 0xE4F7FF, "A  Select    X / +  Settings    Z / -  Info    Y  Help");
 }
 
 /* ---- messages and progress ----------------------------------------------- */
@@ -1114,9 +1142,9 @@ static void settings(LauncherSettings* s)
                 gfx_text(&font_small, x + 44, y + 7, GOLD, section);
             }
             if (i == focus) {
-                gfx_round_rect(x + 196, y, 404, 32, 10, GOLD, 255);
+                gfx_round_rect(x + 196, y, 404, 32, 16, GOLD, 255);
             } else {
-                gfx_round_rect(x + 196, y, 404, 32, 10, PANEL, 235);
+                gfx_round_rect(x + 196, y, 404, 32, 16, PANEL, 235);
             }
             gfx_text(&font_body, x + 210, y + 3, i == focus ? DARK : WHITE, r->label);
             {
@@ -1238,7 +1266,7 @@ static void game_info(void)
         gfx_text(&font_small, x + 60, 310, GREY, "Connection");
         gfx_text(&font_small, x + 200, 310, WHITE, s_link >= 0 ? so_link_name(s_link) : "...");
         gfx_text(&font_small, x + 60, 350, GREY,
-                 "Online Play: Unranked and Direct, YouGame (Melee Unlocked) or Slippi.");
+                 "Play Unranked or Direct on YouGame or Slippi.");
         gfx_text(&font_small, x + 60, 372, GREY,
                  "Unofficial: not made or supported by Project Slippi or Nintendo.");
         footer("A  check the disc image      B  back");
@@ -1448,9 +1476,9 @@ static void versions_page(LauncherSettings* s)
             int y = 112 + (i - top) * 36;
             char ver[32];
             if (i == focus) {
-                gfx_round_rect(x + 40, y, 560, 32, 10, GOLD, 255);
+                gfx_round_rect(x + 40, y, 560, 32, 16, GOLD, 255);
             } else {
-                gfx_round_rect(x + 40, y, 560, 32, 10, PANEL, 235);
+                gfx_round_rect(x + 40, y, 560, 32, 16, PANEL, 235);
             }
             text_fit(&font_body, x + 54, y + 3, i == focus ? DARK : WHITE, list[i].label, 420, 0);
             snprintf(ver, sizeof(ver), "%s", list[i].version);
@@ -1572,6 +1600,17 @@ int launcher_ui(LauncherSettings* s)
         }
         update_commit_sent();
         in &= ~bailey_egg_feed(in); /* the code's last B / A is the egg's, not the menu's */
+        if (confirm_logs) {
+            if (in & IN_B) confirm_logs = 0;
+            else if (in & IN_A) {
+                confirm_logs = 0;
+                so_logsend_manual();
+            }
+            in &= IN_HOME;
+        } else if (in & IN_B) {
+            confirm_logs = 1;
+            in &= IN_HOME;
+        }
         /* rebuild the visible items from their prerequisites each frame, keeping
          * the cursor on the same item -- items appear and disappear live */
         s_item_count = 0;

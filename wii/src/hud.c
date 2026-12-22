@@ -26,6 +26,7 @@
 
 #include "launcher/bailey.h"
 #include "launcher/font.h"
+#include "slippi/so_logsend.h"
 
 #define BADGE_W 64
 #define BADGE_H 24
@@ -58,6 +59,11 @@ static int s_fbw = 640, s_fbh = 480;
  * Off, nothing here runs (the crash at a real Wii's game start, 12-11, came with this file) */
 static volatile int s_hud_on;
 static u8* s_panel_pix;
+#define REPORT_W 360
+#define REPORT_H 56
+static u8* report_pixels;
+static volatile unsigned report_request;
+static volatile int report_visible;
 
 void melee_wii_hud_enable(int mask)
 {
@@ -69,6 +75,8 @@ void melee_wii_hud_enable(int mask)
             OSReport("Net overlay disabled: insufficient memory\n");
         }
     }
+    if (!report_pixels)
+        report_pixels = memalign(32, REPORT_W * REPORT_H * 4);
     s_hud_on = mask;
 }
 
@@ -262,14 +270,28 @@ static int live(const Sprite* s, u32 now)
     return s->yuva != NULL && (s32) (s->until - now) > 0;
 }
 
+/* NTSC 1.02 gmpause.c PauseData, slot is 99 outside pause.
+ * Ignore the hidden camera overlay and uninitialised scene data. */
+static int pause_owner(void)
+{
+    if (!report_pixels) return -1;
+    int slot = *(volatile s32*)0x80479B24u;
+    if ((unsigned)slot >= 4) return -1;
+    u32 obj = *(volatile u32*)0x80479B10u;
+    return in_mem1(obj) && !(*(volatile u32*)(obj + 0x14) & 16) ? slot : -1;
+}
+static Sprite report;
+static void draw_report(void);
 void melee_wii_hud_paint(void* frame)
 {
-    if (s_hud_on == 0) {
+    int paused = pause_owner() >= 0;
+    if (!paused) report_visible = 0;
+    if (!paused && s_hud_on == 0) {
         return;
     }
     u32 now = VIGetRetraceCount(), a = (u32) frame;
     Sprite faces[FACES_MAX];
-    const Sprite* active[FACES_MAX + 5];
+    const Sprite* active[FACES_MAX + 6];
     int nfaces = 0, count = 0;
     u32* fb;
     if (!a || (a & 31u) || (a >= 0x14000000u && a < 0x80000000u)) {
@@ -301,10 +323,30 @@ void melee_wii_hud_paint(void* frame)
             active[count++] = &s_badge[i];
     if (live(&s_panel, now))
         active[count++] = &s_panel;
+    if (paused) {
+        draw_report();
+        active[count++] = &report;
+    }
     if (!count)
         return;
     for (int i = 0; i < count; ++i)
         sprite_cache(fb, active[i], 0);
+    if (paused) {
+        /* Texture-only XFB emulation fills RAM with a dummy colour. Writing
+         * a sprite there replaces the entire displayed frame with purple.
+         * Require actual image detail before drawing or accepting input. */
+        if (report.x < 0 || report.y < 0) { report_visible = 0; return; }
+        int detail = 0;
+        for (int y = s_fbh / 4; y < 3 * s_fbh / 4 && !detail; y += 32) {
+            const volatile u32 *row = fb + y * s_fbw / 2;
+            for (int i = 0; i + 8 <= s_fbw / 2; i += 32) {
+                DCInvalidateRange((void*)(row + i), 32);
+                if (row[i] != row[0]) { detail = 1; break; }
+            }
+        }
+        if (!detail) { report_visible = 0; return; }
+        report_visible = 1;
+    }
     for (int i = 0; i < count; ++i)
         blit(fb, active[i]);
     for (int i = 0; i < count; ++i)
@@ -632,6 +674,70 @@ static void text(u8* pix, int w, int h, int x, int y, u32 rgb, const char* s)
     }
 }
 
+static volatile int holding;
+/* Integer-only drawing. The VI callback must not use the game's FPU.
+ * Render the panel only when the copy changes. During a hold, update just
+ * the small meter. All geometry below is inside the 360 x 56 sprite. */
+static void report_box(int x, int y, int w, int h, int r, u32 rgb, u8 alpha)
+{
+    u8 c[4];
+    yuv(rgb, c);
+    c[3] = alpha;
+    for (int j = 0; j < h; ++j) {
+        int dy = j < r ? r - j : j >= h - r ? j + 1 - h + r : 0;
+        int inset = 0;
+        while (inset < r && (r-inset)*(r-inset) + dy*dy > r*r)
+            ++inset;
+        u8 *dst = report_pixels + 4*((j+y)*REPORT_W + x + inset);
+        for (int i = inset; i < w-inset; ++i, dst += 4)
+            memcpy(dst, c, 4);
+    }
+}
+static void draw_report(void)
+{
+    static const char *last;
+    static int prev = -1;
+    int ticks = holding;
+    const char *status = ticks ? NULL : so_logsend_status();
+    const char *msg = status ? status : "Hold X for 1 second to send logs";
+    report = (Sprite){report_pixels, REPORT_W, REPORT_H,
+        ((s_fbw - REPORT_W) / 2) & ~1, s_fbh - REPORT_H - 33, 1};
+    if (last != msg) {
+        last = msg;
+        prev = -1;
+        memset(report_pixels, 0, REPORT_W * REPORT_H * 4);
+        report_box(0, 0, 360, 56, 22, 0x08101E, 215);
+        report_box(1, 1, 358, 53, 21, 0xE0F3FC, 235);
+        report_box(3, 3, 354, 49, 19, 0x101F36, 236);
+        report_box(10, 8, 39, 39, 19, 0x060F1E, 255);
+        report_box(11, 8, 37, 37, 18, 0x849CB3, 255);
+        report_box(12, 8, 35, 34, 17, 0xE9F4FC, 255);
+        report_box(16, 10, 27, 13, 6, 0xFFFFFF, 255);
+        /* The X cap, always visible. */
+        for (int i = 0; i < 16; ++i) {
+            report_box(21+i, 17+i, 4, 1, 0, 0x152A44, 255);
+            report_box(36-i, 17+i, 4, 1, 0, 0x152A44, 255);
+        }
+        text(report_pixels, REPORT_W, REPORT_H, 60, 6, 0xFFFFFF, msg);
+        text(report_pixels, REPORT_W, REPORT_H, 60, 24, 0xACDFFC,
+             status ? "Hold X for 1 second to send logs" : "Help Hero or Seimy fix the bugs.");
+    }
+    if (prev != ticks) {
+        prev = ticks;
+        report_box(60, 44, 276, 4, 1, 0x48637F, 255);
+        if (ticks > 0)
+            report_box(60, 44, 276*ticks/60, 4, 1, 0x68F3DD, 255);
+    }
+}
+
+/* PAD and VI can be interrupts. Consume on the system watch thread. */
+void melee_wii_report_poll(void)
+{
+    if (__atomic_load_n(&report_request, __ATOMIC_ACQUIRE) &&
+        __atomic_exchange_n(&report_request, 0, __ATOMIC_ACQ_REL))
+        so_logsend_manual();
+}
+
 #define GRAPH 160
 static u16 s_ping_ms[GRAPH];
 static u8 s_mark[GRAPH]; /* 1 a rollback that frame, 2 a wait */
@@ -801,6 +907,24 @@ static u32 s_when[4];
 
 void melee_wii_hud_pads(PADStatus* st)
 {
+    static int owner = -1, armed;
+    static u32 start;
+    int slot = report_visible ? pause_owner() : -1;
+    if (slot != owner || slot < 0 || st[slot].err != PAD_ERR_NONE) {
+        owner = slot;
+        armed = holding = 0;
+    } else if (!(st[slot].button & 0x0400)) {
+        armed = 1;
+        holding = 0;
+    } else if (armed) {
+        u32 now = VIGetRetraceCount();
+        if (!holding) { start = now; holding = 1; }
+        if (now - start < 60) holding = (int)(now - start) + 1;
+        else {
+            armed = holding = 0;
+            __atomic_store_n(&report_request, 1, __ATOMIC_RELEASE);
+        }
+    }
     if (!(s_hud_on & 2)) {
         return;
     }

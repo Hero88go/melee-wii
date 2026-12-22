@@ -1,7 +1,7 @@
 /* slippi_online/so_logsend.h
  * When going online fails (a search's error, YouGame's sign-in, the update
  * check), the last online log lines are sent to the port's log collector
- * over plain HTTP (so it still works when TLS is what fails), at most once
+ * over verified HTTPS only. Routine game reports go at most once
  * every two minutes, on a thread of its own. The lines are the ones in
  * logs/log.txt from slippi_online (so_log): no game files, no passwords.
  */
@@ -14,6 +14,8 @@
 
 /* Starts a send now (when the network is up and none went out lately).
  * `why` is a short reason, such as the error shown. Never blocks. */
+void so_logsend_manual(void);
+const char *so_logsend_status(void);
 void so_logsend_trigger(const char *why);
 /* Sends `text` now, from this thread (the last run's crash report); 0 when the collector has it */
 int so_logsend_post_text(const char *why, const char *text, int len);

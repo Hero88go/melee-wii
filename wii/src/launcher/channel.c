@@ -28,10 +28,14 @@ static int patch_signature_checks(void)
     int n = 0;
     for (u8* q = (u8*) 0x93400000; q < (u8*) 0x94000000 - 4; q += 2) {
         if ((q[0] == 0x20 && q[1] == 0x07) && (!memcmp(q, old_check, 4) || !memcmp(q, new_check, 4))) {
-            volatile u8* w = (volatile u8*) ((u32) q - 0x93400000 + 0xD3400000); /* written uncached */
-            w[1] = 0x00;
+            /* Written uncached, as a whole aligned word: the memory controller repeats a smaller uncached write over
+             * the word, so 1.2.78's one byte wiped the instruction and every ticket was still refused (-2011). */
+            u32 at = (u32) q + 1, shift = 8 * (3 - (at & 3));
+            volatile u32* w = (volatile u32*) ((at & ~3u) - 0x93400000 + 0xD3400000);
+            u32 word = *w & ~(0xFFu << shift);
+            *w = word;
             DCInvalidateRange((void*) ((u32) q & ~31u), 32);
-            if (w[1] == 0x00) n++; /* only a byte that reads back changed counts */
+            if (*w == word) n++; /* only a word that reads back changed counts */
         }
     }
     return n;

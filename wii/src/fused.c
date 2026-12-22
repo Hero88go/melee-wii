@@ -186,6 +186,12 @@ static int emit_neg(u32* o, int n, u32 xo, u32 d, u32 a, u32 c, u32 b)
     return n;
 }
 
+/* (1.2.80) Mainline Slippi Dolphin (4.0, played on the same queues) does these as the PowerPC defines them: the sum,
+ * then its sign turned, so an exact zero is -0 as on the hardware, where Ishiiruka's x86 FNMADD gives +0 (atan2 turns
+ * that into half a turn). Its roundings are otherwise Ishiiruka's (Jit64::fmaddXX of both). With s_mainline the
+ * negated forms are written so: never longer than Ishiiruka's, whose place they take. */
+static int s_mainline;
+
 /* Ishiiruka's result of w into its d (all else as it was); the number of
  * words, or -1 for a site left as it is */
 static int emit_fix(u32* o, u32 w)
@@ -196,6 +202,9 @@ static int emit_fix(u32* o, u32 w)
     if (op == 59 || op == 63) {
         if (xo == 28 || xo == 29) {
             E(af(63, d, a, c, b, xo));
+        } else if (s_mainline) {
+            E(af(63, d, a, c, b, xo == 31 ? 29 : 28));
+            E(FNEG(d, d));
         } else {
             n = emit_neg(o, n, xo == 31 ? 28 : 29, d, a, c, b);
         }
@@ -237,10 +246,13 @@ static int emit_fix(u32* o, u32 w)
             E(AT_R1(LFS, a, 8 + 4 * k));
             E(AT_R1(LFS, c, 16 + 4 * ci[k]));
             E(AT_R1(LFS, b, 24 + 4 * k));
-            if (neg) {
+            if (neg && !s_mainline) {
                 E(FNEG(f, f));
             }
-            E(af(63, d, a, c, b, fused));
+            E(af(63, d, a, c, b, neg && s_mainline ? (fused == 28 ? 29 : 28) : fused));
+            if (neg && s_mainline) {
+                E(FNEG(d, d));
+            }
             E(FRSP(d, d));
             E(AT_R1(STFS, d, 32 + 4 * k));
         }
@@ -436,6 +448,22 @@ static struct {
 } s_shared[MAX_SHARED];
 static int s_shared_count, s_shared_sites;
 
+/* The blocks of the negated forms, to be written again for the other emulator (melee_wii_fused_mainline) */
+#define MAX_NEGATED 1024
+static struct {
+    u32 word;
+    u32* code;
+    int words;
+} s_negated[MAX_NEGATED];
+static int s_negated_count, s_negated_lost;
+static int s_mainline_always; /* (tests: sd:/apps/melee-unlocked/fusedmainline, looked for at the start only) */
+
+static int is_negated(u32 w)
+{
+    u32 xo = (w >> 1) & 31;
+    return xo == 30 || xo == 31;
+}
+
 #define MFLR_R0 0x7C0802A6u
 #define IS_MTLR(w) (((w) & 0xFC1FFFFFu) == 0x7C0803A6u)
 #define IS_BCLR(w) (((w) & 0xFC0007FEu) == 0x4C000020u) /* blr, blrl and the conditional ones */
@@ -512,6 +540,15 @@ static int patch_site(u32* word, u32 site, int shared)
             s_count_sites[s_count_used++] = site;
         } else {
             emit_fix(t, w);
+            if (is_negated(w)) {
+                if (s_negated_count < MAX_NEGATED) {
+                    s_negated[s_negated_count].word = w;
+                    s_negated[s_negated_count].code = t;
+                    s_negated[s_negated_count++].words = n;
+                } else {
+                    s_negated_lost++;
+                }
+            }
         }
         t[n] = shared ? BLR : branch((u32) &t[n], site + 4);
         DCFlushRange(t, (n + 1) * 4);
@@ -732,8 +769,9 @@ static void self_test(void)
     memcpy(s_spans, saved, sizeof(saved));
     s_span_count = saved_count;
     s_counting = counting;
+    s_negated_count = s_negated_lost = 0;
     WL_LOG_I("melee", "fused: self-test, the instructions:%s", raw);
-    WL_LOG_I("melee", "fused: self-test, rewritten:%s%s", fixed,
+    WL_LOG_I("melee", "fused: self-test, rewritten%s:%s%s", s_mainline ? " for mainline" : "", fixed,
              shared_bad ? " (and differently shared)" : "");
 }
 
@@ -748,6 +786,7 @@ void melee_wii_fused_install(void)
         return;
     }
     s_counting = wl_platform_fs_exists("sd:/apps/melee-unlocked/fusedcount");
+    s_mainline_always = wl_platform_fs_exists("sd:/apps/melee-unlocked/fusedmainline");
     s_span_count = 0;
     if (s_counting) {
         /* tests in Dolphin, whose MEM1 can be made bigger than the Wii's:
@@ -810,6 +849,9 @@ void melee_wii_fused_install(void)
         span_add(lo, lo + arena1);
     }
     self_test();
+    s_mainline = 1; /* (and mainline's) */
+    self_test();
+    s_mainline = 0;
     for (u32 pc = TEXT_LO; pc < (u32) __melee_ctors_start; pc += 4) {
         int kind;
         if (pc == (u32) __melee_island_start) {
@@ -848,6 +890,35 @@ void melee_wii_fused_install(void)
              s_shared_count, s_counting ? ", each counted" : "", (unsigned) (dead / 1024),
              (unsigned) (island / 1024), (unsigned) (arena1 / 1024),
              s_counting ? ", the memory past 24 MiB" : "", (unsigned) (spans_free() / 1024));
+}
+
+/* The opponent's emulator, before a match's first frame (interrupts on, no game code running these: the character select
+ * waits for the match): every negated block written as it computes them. 1 when the blocks are so from now. */
+int melee_wii_fused_mainline(int on)
+{
+    u32 level;
+    on = on != 0 || s_mainline_always;
+    if (!s_installed || s_counting || s_negated_lost != 0) {
+        return 0;
+    }
+    if (on == s_mainline) {
+        return 1;
+    }
+    level = IRQ_Disable(); /* (an interrupt's code may run them: none half written) */
+    s_mainline = on;
+    for (int i = 0; i < s_negated_count; i++) {
+        u32* t = s_negated[i].code;
+        int n = emit_fix(t, s_negated[i].word);
+        for (; n < s_negated[i].words; n++) {
+            t[n] = 0x60000000u; /* nop, up to the branch back */
+        }
+        DCFlushRange(t, s_negated[i].words * 4);
+        ICInvalidateRange(t, s_negated[i].words * 4);
+    }
+    IRQ_Restore(level);
+    WL_LOG_I("melee", "fused: %d negated multiply-adds now as %s", s_negated_count,
+             on ? "mainline Slippi Dolphin's" : "Ishiiruka's");
+    return 1;
 }
 
 /* The Slippi codeset's codes (so_exi.c: before the bootloader copies it to

@@ -732,6 +732,7 @@ static void fill_remote_inputs(u8 *r, s32 frame, s32 finalized, int remotes)
 /* fused.c: Slippi Dolphin's rounding of the fused multiply-adds */
 int melee_wii_fused_patch_gct(unsigned char *gct, unsigned int len, unsigned int load_address) __attribute__((weak));
 void melee_wii_fused_report(void) __attribute__((weak));
+int melee_wii_fused_mainline(int on) __attribute__((weak));
 
 /* wii/src/stall.c: a step number on the screen (where a hang stopped) */
 void melee_wii_screen_mark(unsigned int n) __attribute__((weak));
@@ -807,9 +808,10 @@ static void log_game(void)
 			unsigned t[FB_PHASES];
 			for (unsigned j = 0; j < FB_PHASES; j++)
 				t[j] = (unsigned)((u64)m->ticks[j] * 4 / 243);
-			so_log("VI miss %u frame %u wait %u us save %u load %u pad %u lock %u HUD %u retrace %u other %u",
+			so_log("VI miss %u frame %u wait %u us save %u load %u pad %u lock %u HUD %u retrace %u other %u late %u",
 				(unsigned)m->interval, (unsigned)m->frame, (unsigned)m->wait,
-				t[FB_SAVE], t[FB_LOAD], t[FB_PAD], t[FB_LOCK], t[FB_HUD], t[FB_RETRACE], t[FB_OTHER]);
+				t[FB_SAVE], t[FB_LOAD], t[FB_PAD], t[FB_LOCK], t[FB_HUD], t[FB_RETRACE], t[FB_OTHER],
+				(unsigned)((u64)m->late * 4 / 243));
 			logged++;
 		}
 		if (logged < p[9])
@@ -879,6 +881,111 @@ static void log_game(void)
 	memset(&x.game, 0, sizeof(x.game));
 }
 
+/* ---- the state behind the checksums (1.2.80) -------------------------------
+ *
+ * A checksum says that two consoles differ, never in what. So each time the game asks for inputs, what Slippi's checksum
+ * covers (StartEngineLoop.asm: each fighter's action, place, percent and spawn number, and the stocks) is kept with the
+ * pads, and a desync logs the frames around the first that differed. A sample is found by its own checksum, worked out
+ * as the codes do: the upper half, which needs no floating point. Reads only; nothing here reaches the game. */
+#define SAMPLES 64	/* (a power of 2) */
+#define SAMPLE_WORDS 5	/* action, X, Y, percent, spawn */
+typedef struct {
+	s32 asked;	/* the frame inputs were asked for */
+	u32 high;	/* the checksum's upper half */
+	u32 f[4][SAMPLE_WORDS];	/* by port; a second fighter (Nana, the other of Zelda and Sheik) is only in `high` */
+	u8 stocks[4];
+	u32 seed;
+	s32 pad_frame;	/* our pad's frame, with the delay */
+	u8 pad[SO_PAD_SIZE];
+} StateSample;
+static StateSample s_samples[SAMPLES];
+static u32 s_sample_count;
+
+static int mem1_at(u32 a)
+{
+	return a >= 0x80003100u && a < 0x81800000u - 0x1900u && (a & 3) == 0;
+}
+
+static u32 fighter_words(u32 gobj, u32 *out)
+{
+	static const u16 at[SAMPLE_WORDS] = { 0x10, 0xB0, 0xB4, 0x1830, 0x8 };
+	u32 data, all = 0;
+	int k;
+	if (!mem1_at(gobj) || !mem1_at(data = so_game_word(gobj + 0x2C)))
+		return 0;
+	for (k = 0; k < SAMPLE_WORDS; k++) {
+		u32 w = so_game_word(data + at[k]);
+		all ^= w;
+		if (out != NULL)
+			out[k] = w;
+	}
+	return all;
+}
+
+static void sample_state(s32 frame, s32 pad_frame, const u8 *pad)
+{
+	StateSample *s = &s_samples[s_sample_count++ % SAMPLES];
+	u32 sum = 0;
+	int p;
+	memset(s, 0, sizeof(*s));
+	for (p = 0; p < 4; p++) {
+		u32 block = 0x80453080u + (u32)p * 0xE90u;
+		sum ^= fighter_words(so_game_word(block + 0xB0), s->f[p]);
+		sum ^= fighter_words(so_game_word(block + 0xB4), NULL);
+		s->stocks[p] = (u8)(so_game_word(block + 0x8C) >> 8);
+		sum ^= s->stocks[p];
+	}
+	s->high = (sum >> 16) ^ (sum & 0xFFFF);
+	s->asked = frame;
+	s->seed = so_game_word(0x804D5F90u);
+	s->pad_frame = pad_frame;
+	memcpy(s->pad, pad, SO_PAD_SIZE);
+}
+
+static void pad_text(char *out, int size, const u8 *p)
+{
+	so_snprintf(out, size, "%02x%02x%02x%02x%02x%02x%02x%02x.%02x", p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+}
+
+static void log_samples(s32 cf, int remote)
+{
+	u32 ours = s_sums.sum[cf % SUMS] >> 16, n = s_sample_count < SAMPLES ? s_sample_count : SAMPLES, k, found = 0;
+	s32 at = 0, f;
+	for (k = 0; k < n && !found; k++) {
+		const StateSample *s = &s_samples[(s_sample_count - 1 - k) % SAMPLES];
+		if (s->high == ours && s->asked >= cf - 1 && s->asked <= cf + 9) {
+			found = s_sample_count - k;	/* (its number, from 1) */
+			at = s->asked;
+		}
+	}
+	so_log("desync: the state of frame %d is %s (asked for %d)", (int)cf, found ? "known" : "NOT among the samples", (int)at);
+	for (k = 0; k < 4 && found; k++) {	/* that one and the three before it */
+		const StateSample *s = &s_samples[(found - 1 - k) % SAMPLES];
+		int p;
+		if (found <= k || s_sample_count - (found - 1 - k) > SAMPLES)
+			break;
+		for (p = 0; p < 4; p++)
+			if (s->f[p][4] != 0)
+				so_log("desync:  -%u P%d action %x x %08x y %08x percent %08x spawn %u stocks %u; seed %08x sum %04x", (unsigned)k,
+				       p + 1, (unsigned)s->f[p][0], (unsigned)s->f[p][1], (unsigned)s->f[p][2], (unsigned)s->f[p][3],
+				       (unsigned)s->f[p][4], (unsigned)s->stocks[p], (unsigned)s->seed, (unsigned)s->high);
+	}
+	for (f = cf - 3; f <= cf + 1; f++) {	/* and both players' inputs into it */
+		char own[24] = "?", theirs[24] = "?";
+		u8 pad[PAD_FULL_SIZE];
+		for (k = 0; k < n; k++) {
+			const StateSample *s = &s_samples[(s_sample_count - 1 - k) % SAMPLES];
+			if (s->pad_frame == f) {
+				pad_text(own, sizeof(own), s->pad);
+				break;
+			}
+		}
+		if (f > 0 && so_np_remote_pad(remote, f, pad) >= 0)
+			pad_text(theirs, sizeof(theirs), pad);
+		so_log("desync:  frame %d's pads: %s here, %s theirs", (int)f, own, theirs);
+	}
+}
+
 /* The first frame where our checksum and the opponent's differ is logged (the
  * game shows the desync later, when it sees it), with the rollbacks before
  * it */
@@ -895,6 +1002,9 @@ static void check_sums(s32 frame, int remotes)
 			so_log("desync: frame %d's checksum %08x here, %08x the opponent's (now at frame %d); %s", (int)cf,
 			       (unsigned)s_sums.sum[cf % SUMS], (unsigned)cs, (int)frame, what);
 			s_sums.logged = 1;
+			if (s_sums.filter[i].odd_frame > 0)
+				so_log("desync: the first that differed was frame %d's", s_sums.filter[i].odd_frame);
+			log_samples(cf, i);
 		}
 	}
 }
@@ -981,6 +1091,7 @@ static void on_online_inputs(const u8 *p)
 		/* (online play is rollback only: a game without savestates ends) */
 		x.no_savestates = so_rollback_enabled() && !so_rollback_active();
 		memset(&s_sums, 0, sizeof(s_sums));
+		s_sample_count = 0;
 		reset_selections(&x.local_sel);
 		x.dummies_sent = 0;
 		x.stall_since_us = 0;
@@ -1011,6 +1122,13 @@ static void on_online_inputs(const u8 *p)
 		}
 	}
 	x.last_frame = frame;
+	sample_state(frame, frame + delay, p + 14);
+#ifdef DESYNC_TEST
+	if (frame == DESYNC_TEST) {	/* tests: this console's own fighter a hair aside */
+		u32 d = so_game_word(so_game_word(0x80453080u + 0xB0) + 0x2C);
+		*(volatile u32 *)(d + 0xB0) ^= 1;
+	}
+#endif
 	PHASE(FB_LOCK, frame, 0);
 
 	/* Exclude setup and the previous game's report from lock contention. */
@@ -1518,7 +1636,12 @@ static void on_get_match_state(void)
 			}
 			so_client_lock();
 			so_np_set_selections(&x.local_sel);
+			i = so_np_opponents_mainline();
 			so_client_unlock();
+			/* (1.2.80) the game's sums as that opponent's emulator does them, before anything of the match is
+			 * made. Here: the game's own thread, in a call of its character select, so in none of them. */
+			if (melee_wii_fused_mainline != NULL && !melee_wii_fused_mainline(i) && i)
+				so_log("exi: the opponent is on mainline Slippi Dolphin, but the game's sums stay as Ishiiruka's");
 		}
 		so_client_lock();
 		remotes = so_np_remote_count();

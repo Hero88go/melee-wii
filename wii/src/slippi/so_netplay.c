@@ -1274,6 +1274,20 @@ u32 so_np_disconnect_reason(void)
 
 /* ---- game ---------------------------------------------------------------- */
 
+int so_np_opponents_mainline(void)
+{
+	int i, mainline = 0;
+	if (np == NULL || np->mu_build || np->remote_count == 0)
+		return 0;	/* (YouGame's: Melee Unlocked, and Wiis) */
+	for (i = 0; i < np->remote_count; i++) {
+		if (np->server[i] == NULL)
+			return 0;
+		so_log("np: opponent %d's packets: at most %u bytes", i + 1, (unsigned)np->server[i]->mtu);
+		mainline += np->server[i]->mtu == 1392;
+	}
+	return mainline == np->remote_count;
+}
+
 void so_np_start_game(void)
 {
 	u64 now = so_time_us();

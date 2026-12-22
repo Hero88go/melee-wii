@@ -6,6 +6,7 @@ enum { FB_OTHER, FB_SAVE, FB_LOAD, FB_PAD, FB_LOCK, FB_HUD, FB_RETRACE, FB_PHASE
  * running phase at the boundary. No per-frame I/O or allocation. */
 typedef struct {
     uint32_t ticks[FB_PHASES], interval, frame, wait;
+    uint32_t late; /* after the refresh it missed, until the game began its next frame */
 } FrameSample;
 typedef struct {
     FrameSample current;

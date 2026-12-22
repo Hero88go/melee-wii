@@ -113,6 +113,9 @@ u32 so_np_disconnect_reason(void);
 
 /* Resets per-game state before a game starts (StartSlippiGame). */
 void so_np_start_game(void);
+/* 1: every opponent runs mainline Slippi Dolphin (4.0); 0: Ishiiruka (3.x), Melee Unlocked, another Wii, or a mix.
+ * Mainline's newer ENet asks for packets of at most 1392 bytes, Ishiiruka's (and ours) of 1400. */
+int so_np_opponents_mainline(void);
 
 /* Queues our pad (NULL: resend what is not yet acked) and sends every
  * un-acked pad to each opponent (SendSlippiPad). */

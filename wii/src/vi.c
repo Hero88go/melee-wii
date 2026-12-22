@@ -18,6 +18,7 @@ static volatile MatchRetraces s_vi;
 static volatile FrameBudget budget;
 static FrameSample preceding, misses[192];
 static volatile unsigned recorded;
+static volatile u32 missed_at, missed_open; /* the last miss: its refresh, and that its frame still runs */
 
 /* The gameplay thread and retrace interrupt share a single time line. */
 void melee_frame_phase(unsigned phase, unsigned frame, unsigned wait)
@@ -28,6 +29,12 @@ void melee_frame_phase(unsigned phase, unsigned frame, unsigned wait)
     u32 tick;
     __asm__ volatile("mftb %0" : "=r"(tick));
     budget_charge(&budget, tick);
+    /* (1.2.80) The phases of an interval always add up to one refresh: they say what ran, not how far over it
+     * went. The game is done with a missed frame when it waits for a refresh or asks for the next inputs. */
+    if (missed_open && (phase == FB_RETRACE || frame)) {
+        misses[missed_open - 1].late = tick - missed_at;
+        missed_open = 0;
+    }
     budget.phase = phase;
     if (frame)
         budget.current.frame = frame;
@@ -118,7 +125,12 @@ static void pre_retrace(u32 count)
              * performed after the missed deadline. The first interval
              * has only a partial lead-in from pacing_start. */
             preceding.interval = s_vi.samples;
+            preceding.late = 0;
             misses[recorded++] = preceding;
+            if (!missed_open) {
+                missed_at = now;
+                missed_open = recorded;
+            }
         }
         preceding = budget.current;
         budget_reset_interval(&budget);
@@ -217,6 +229,7 @@ void melee_wii_pacing_start(void)
 {
     melee_pacing_active = 0;
     recorded = 0;
+    missed_open = 0;
     budget = (FrameBudget){0};
     u32 tick;
     __asm__ volatile("mftb %0" : "=r"(tick));

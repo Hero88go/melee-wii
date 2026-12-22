@@ -131,6 +131,7 @@ typedef struct {
     u8 tracked;
 } Run;
 static Run* s_runs;
+static const volatile u32** s_run_entry; /* each run's page's table entry (a run not tracked: any other's) */
 static int s_run_count;
 /* (fix104) The checks done early, while the frame loop waits for a pad entry (so_rollback_idle) */
 #define EARLY_FIRST 0x80200000u /* (mmu_track.c's tracked part) */
@@ -146,11 +147,14 @@ static int s_run_count;
 #endif
 static u8* s_early;      /* per piece: 0 not checked; 1 checked (same as its copy, or by hash); 2 checked, changed */
 static u64* s_early_hash; /* (by hash) */
+static u16* s_early_list; /* the first run of each page in s_early_page */
+static int s_early_count;
 static u8* s_early_page; /* per tracked page: written since the last clear, its Changed bit taken */
 static int s_early_phase; /* 0 taking the bits, 1 checking, 2 done until the next frame */
 static int s_early_run, s_early_any;
 static u32 s_early_used, s_early_late, s_early_bad, s_early_slices;
 static u64 s_early_us;
+static u32 s_one_pass, s_clear_left; /* (1.2.80: the log's) */
 static u16* s_free; /* the buffers not in use */
 static u32 s_free_count, s_min_free, s_pressure_drops;
 static UndoRing* s_recs; /* the undo records: a ring */
@@ -397,13 +401,15 @@ static void reserve(void)
     RESERVE_ARRAY(s_live, MAX_SEGS);
     RESERVE_ARRAY(s_marked, MAX_SEGS);
     RESERVE_ARRAY(s_runs, MAX_RUNS);
+    RESERVE_ARRAY(s_run_entry, MAX_RUNS + 4);
     RESERVE_ARRAY(s_changed_page, MAX_SEGS);
     RESERVE_ARRAY(s_cur, MAX_SEGS);
     RESERVE_ARRAY(s_recs, 1);
     RESERVE_ARRAY(s_free, (AREA_0 + AREA_1) / BUF_SIZE);
 #undef RESERVE_ARRAY
     if (s_area[0] == NULL || s_area[1] == NULL || s_changed_page == NULL || s_cur == NULL || s_recs == NULL ||
-        s_free == NULL || s_segs == NULL || s_hash == NULL || s_live == NULL || s_marked == NULL || s_runs == NULL) {
+        s_free == NULL || s_segs == NULL || s_hash == NULL || s_live == NULL || s_marked == NULL || s_runs == NULL ||
+        s_run_entry == NULL) {
         log_memory("(no room for the savestates)");
         return;
     }
@@ -455,7 +461,10 @@ static u8* copy_of(const Seg* g, u32 b)
 #define HASH_C(w) (c = HASH_ROTL(c ^ (w), 11) * HASH_K2)
 #define HASH_D(w) (d = HASH_ROTL(d ^ (w), 9) * HASH_K3)
 
-static u64 hash_at(const u8* at, u32 len, int ahead)
+static u32 s_hash_ahead = 256; /* bytes asked for ahead (hash_check: the fastest on this console) */
+
+/* `next`: what is hashed after it (NULL: what follows it in memory), asked for where this piece ends */
+static u64 hash_next(const u8* at, u32 len, int ahead, const u8* next)
 {
     const u32* p = (const u32*) at;
     u32 n = len >> 2, i = 0;
@@ -466,20 +475,25 @@ static u64 hash_at(const u8* at, u32 len, int ahead)
          * console hashed some 250 MB/s, a savestate's 4 of its 6 ms. Each lane is the step above (the
          * rotation before the product), with its own rotation and constant; all four mixed at the end. */
         u32 c = 0x9E3779B9u ^ len, d = 0x85EBCA6Bu;
-        for (; i < n; i += 8) {
-            const u32* q = p + i;
-            if (ahead) {
-                __asm__ volatile("dcbt 0, %0" ::"r"(q + 64));
+        const u32 far = s_hash_ahead;
+        const u32 own = !ahead ? n : len > far ? (len - far) >> 2 : 0; /* words whose line ahead is this piece's */
+        const u8* past = (next != NULL ? next : at + len) - len + far;
+#define HASH_LINE(q) (HASH_A((q)[0]), HASH_B((q)[1]), HASH_C((q)[2]), HASH_D((q)[3]), HASH_A((q)[4]), HASH_B((q)[5]), \
+                      HASH_C((q)[6]), HASH_D((q)[7]))
+        if (!ahead) {
+            for (; i < n; i += 8) {
+                HASH_LINE(p + i);
             }
-            HASH_A(q[0]);
-            HASH_B(q[1]);
-            HASH_C(q[2]);
-            HASH_D(q[3]);
-            HASH_A(q[4]);
-            HASH_B(q[5]);
-            HASH_C(q[6]);
-            HASH_D(q[7]);
         }
+        for (; i < own; i += 8) {
+            __asm__ volatile("dcbt %1, %0" ::"r"(p + i), "b"(far));
+            HASH_LINE(p + i);
+        }
+        for (; i < n; i += 8) {
+            __asm__ volatile("dcbt 0, %0" ::"r"(past + i * 4));
+            HASH_LINE(p + i);
+        }
+#undef HASH_LINE
         a += HASH_ROTL(c, 11);
         b ^= HASH_ROTL(d, 5);
         HASH_MIX();
@@ -503,6 +517,11 @@ static u64 hash_at(const u8* at, u32 len, int ahead)
     a ^= a >> 15;
     b ^= b >> 13;
     return ((u64) a << 32) | b;
+}
+
+static u64 hash_at(const u8* at, u32 len, int ahead)
+{
+    return hash_next(at, len, ahead, NULL);
 }
 
 static void early_slow(void)
@@ -635,6 +654,28 @@ static void hash_check(void)
     u32 n = 512 * 1024 / BUF_SIZE, level, cpu_us, window_us = 0, same = 1;
     u64 sum_cpu = 0, sum_window = 0, t;
     level = IRQ_Disable();
+    {
+        /* how far ahead to ask for lines: timed here, as each console's memory answers */
+        static const u32 fars[] = { 256, 128, 192, 384 };
+        u32 best_us = ~0u, best = 0, us[4];
+        for (u32 f = 0; f < 4; f++) {
+            u64 sum = 0;
+            s_hash_ahead = fars[f];
+            t = so_time_us();
+            for (u32 k = 0; k < n / 2; k++) {
+                sum += hash_at(data + k * BUF_SIZE, BUF_SIZE, 1);
+            }
+            us[f] = (u32) (so_time_us() - t);
+            __asm__ volatile("" ::"r"((u32) sum));
+            if (us[f] < best_us) {
+                best_us = us[f];
+                best = f;
+            }
+        }
+        s_hash_ahead = fars[best];
+        so_log("rollback: hashing 256 KB asking 256, 128, 192, 384 bytes ahead: %u %u %u %u us; %u", (unsigned) us[0],
+               (unsigned) us[1], (unsigned) us[2], (unsigned) us[3], (unsigned) s_hash_ahead);
+    }
     t = so_time_us();
     for (u32 k = 0; k < n; k++) {
         sum_cpu += hash_at(data + k * BUF_SIZE, BUF_SIZE, 1);
@@ -738,7 +779,9 @@ u32 so_rollback_loads(void)
 }
 
 /* wii/src/mmu_track.c: the pages the game writes */
-int melee_wii_mmu_track_start(void);
+int melee_wii_mmu_track_start(const u32* pairs, int n);
+const volatile u32* melee_wii_mmu_entry(u32 ea);
+void melee_wii_mmu_clear_pages(const u32* pages, int n, int stored);
 void melee_wii_mmu_track_stop(void);
 int melee_wii_mmu_tracking(void);
 int melee_wii_mmu_tracks(u32 ea);
@@ -912,6 +955,13 @@ static int build_segments(void)
         r->count = 1;
         r->tracked = g->tracked;
     }
+    {
+        static const u32 none[2];
+        for (int k = 0; k < s_run_count + 4; k++) { /* (four more: asked for ahead of the last) */
+            const volatile u32* e = k < s_run_count && s_runs[k].tracked ? melee_wii_mmu_entry(s_runs[k].page) : NULL;
+            s_run_entry[k] = e != NULL ? e : none;
+        }
+    }
     return 0;
 }
 
@@ -943,13 +993,15 @@ static void early_reset(void)
     if (s_early == NULL || !s_early_any) {
         return;
     }
-    for (int k = 0; k < s_run_count; k++) {
-        const Run* r = &s_runs[k];
-        if (r->tracked && s_early_page[(r->page - EARLY_FIRST) >> 12]) {
-            memset(s_early + r->first, 0, r->count);
+    for (int e = 0; e < s_early_count; e++) {
+        int k = s_early_list[e];
+        u32 page = s_runs[k].page;
+        s_early_page[(page - EARLY_FIRST) >> 12] = 0;
+        for (; k < s_run_count && s_runs[k].page == page; k++) {
+            memset(s_early + s_runs[k].first, 0, s_runs[k].count);
         }
     }
-    memset(s_early_page, 0, EARLY_PAGES);
+    s_early_count = 0;
     s_early_any = 0;
 }
 
@@ -959,17 +1011,45 @@ static void clear_changed(void)
     melee_wii_mmu_clear_ranges((const u32*) s_ranges, s_range_count); /* (Range: address, length) */
 }
 
+/* (1.2.80) The pages whose bit was set as mark_written looked, and after a load those it stored to: only their bits
+ * need clearing. (All the state's entries were read again for it, each from memory, the hashes having pushed them out
+ * of the cache: some 0.3 ms a savestate, more a load.) */
+#define TRACKED_PAGES EARLY_PAGES
+static u32 s_dirty[TRACKED_PAGES + 2 * MAX_RANGES];
+static int s_dirty_count;
+#ifndef CLEAR_VERIFY
+#define CLEAR_VERIFY 0 /* tests: no page of the state may be left changed after a clear */
+#endif
+
+static void clear_dirty(int stored)
+{
+    early_reset();
+    melee_wii_mmu_clear_pages(s_dirty, s_dirty_count, stored);
+    s_dirty_count = 0;
+    if (CLEAR_VERIFY) {
+        melee_wii_mmu_refresh();
+        for (int k = 0; k < s_run_count; k++) {
+            s_clear_left += s_runs[k].tracked && melee_wii_mmu_page_changed(s_runs[k].page);
+        }
+    }
+}
+
 /* s_changed_page[i]: each piece's page written since the last clear; those
  * pieces listed in s_marked, in order (returns how many) */
 static int mark_written(int need_flags)
 {
     int count = 0;
+    s_dirty_count = 0;
     if (need_flags)
         memset(s_changed_page, 0, (size_t) s_seg_count);
     for (int k = 0; k < s_run_count; k++) {
         const Run* r = &s_runs[k];
+        __asm__ volatile("dcbt 0, %0" ::"r"(s_run_entry[k + 4]));
         if (r->tracked) {
-            int now = melee_wii_mmu_page_changed(r->page);
+            int now = (s_run_entry[k][1] & 0x80) != 0;
+            if (now) {
+                s_dirty[s_dirty_count++] = r->page;
+            }
             if (!now && !(s_early_any && s_early_page[(r->page - EARLY_FIRST) >> 12])) {
                 continue;
             }
@@ -1014,11 +1094,16 @@ void so_rollback_idle(int waiting)
         for (; s_early_run < end; s_early_run++) {
             const Run* r = &s_runs[s_early_run];
             if (r->tracked && melee_wii_mmu_take(r->page)) {
-                s_early_page[(r->page - EARLY_FIRST) >> 12] = 1;
+                int start = s_early_run;
                 taken = s_early_any = 1;
                 /* every run of this page (two, at a range's end) is to be checked */
                 for (int k = s_early_run; k >= 0 && s_runs[k].page == r->page; k--) {
                     memset(s_early + s_runs[k].first, 0, s_runs[k].count);
+                    start = k;
+                }
+                if (!s_early_page[(r->page - EARLY_FIRST) >> 12]) {
+                    s_early_page[(r->page - EARLY_FIRST) >> 12] = 1;
+                    s_early_list[s_early_count++] = (u16) start;
                 }
                 for (int k = s_early_run + 1; k < s_run_count && s_runs[k].page == r->page; k++) {
                     memset(s_early + s_runs[k].first, 0, s_runs[k].count);
@@ -1096,6 +1181,7 @@ void so_rollback_start_game(void)
     s_load_hashed = s_load_extra = 0;
     s_early_used = s_early_late = s_early_bad = s_early_slices = 0;
     s_early_us = 0;
+    s_one_pass = s_clear_left = 0;
     s_load_hist_count = 0;
     s_skip_left = s_skipping = s_confirm_sync = 0;
     s_big_kb = s_big_us = s_big_count = 0;
@@ -1107,7 +1193,7 @@ void so_rollback_start_game(void)
     MARK(10);
     build_ranges();
     MARK(11);
-    if (melee_wii_mmu_track_start() < 0) {
+    if (melee_wii_mmu_track_start((const u32*) s_ranges, s_range_count) < 0) {
         log_memory("(no page tracking; no rollback this game)");
         so_log("rollback: no page tracking; no rollback this game");
         return;
@@ -1125,11 +1211,14 @@ void so_rollback_start_game(void)
     if (s_early == NULL) {
         u8* flags = malloc(MAX_SEGS);
         s_early_page = malloc(EARLY_PAGES);
+        s_early_list = malloc(EARLY_PAGES * sizeof(*s_early_list));
         s_early_hash = s_compare_mirror ? NULL : malloc(MAX_SEGS * sizeof(*s_early_hash));
-        if (flags == NULL || s_early_page == NULL || (!s_compare_mirror && s_early_hash == NULL)) {
+        if (flags == NULL || s_early_page == NULL || s_early_list == NULL || (!s_compare_mirror && s_early_hash == NULL)) {
             free(flags);
             free(s_early_page);
+            free(s_early_list);
             free(s_early_hash);
+            s_early_list = NULL;
             s_early_page = NULL;
             s_early_hash = NULL;
             so_log("rollback: no room for the early checks");
@@ -1140,7 +1229,7 @@ void so_rollback_start_game(void)
     if (s_early != NULL) {
         memset(s_early, 0, MAX_SEGS);
         memset(s_early_page, 0, EARLY_PAGES);
-        s_early_any = 0;
+        s_early_any = s_early_count = 0;
     }
     /* the copies: the state now; writes recorded from now */
     MARK(14);
@@ -1221,6 +1310,10 @@ void so_rollback_end_game(void)
                (unsigned) s_early_used, (unsigned) (s_early_used + s_early_late),
                (unsigned) (s_early_used + s_early_late ? (u64) s_early_used * 100 / (s_early_used + s_early_late) : 0),
                (unsigned) (s_early_us / 1000), (unsigned) s_early_slices, EARLY_VERIFY ? "" : ".");
+        so_log("rollback: %u savestates checked and copied in one pass (timed as copying)", (unsigned) s_one_pass);
+        if (CLEAR_VERIFY) {
+            so_log("rollback: CLEAR VERIFY %u left", (unsigned) s_clear_left);
+        }
         if (EARLY_VERIFY) {
             so_log("rollback: EARLY VERIFY %u wrong", (unsigned) s_early_bad);
         }
@@ -1483,12 +1576,60 @@ static void test_slow(u32 us)
     }
 }
 
+void melee_wii_copy_chained(void* dst, const void* src, const void* next);
+
+/* (1.2.80) The `cand` pieces of s_marked checked and, where changed, copied at once, while the check still has them in
+ * the cache: a frame played again checks every piece (nothing was checked early), and the copies read them all from
+ * memory a second time. The same records and copies as the two passes. Room for all of them is there (the caller's
+ * check), or no records are kept. Returns the pieces copied. */
+static u32 capture_one_pass(int cand, int keep_records, u32* bytes)
+{
+    u32 n = 0;
+    for (int k = 0; k < cand; k++) {
+        int i = s_marked[k];
+        const Seg* g = &s_segs[i];
+        u64 h;
+        if (k && !(k & 255)) {
+            melee_wii_audio_guard();
+        }
+        if (s_early != NULL && s_early[i]) {
+            h = s_early_hash[i];
+            s_early_used++;
+            if (EARLY_VERIFY && h != piece_hash(g)) {
+                s_early_bad++;
+            }
+        } else {
+            early_slow();
+            h = hash_next((const u8*) g->ea, g->len, 1, k + 1 < cand ? (const u8*) s_segs[s_marked[k + 1]].ea : NULL);
+            s_early_late++;
+        }
+        s_hashed_bytes += g->len;
+        if (h == s_hash[i]) {
+            continue;
+        }
+        if (keep_records) {
+            u32 slot = s_rec_head++ % MAX_RECS;
+            s_recs->entries[slot].seg = (u16) i;
+            s_recs->entries[slot].buf = s_cur[i];
+            s_recs->hashes[slot] = s_hash[i];
+            s_cur[i] = s_free[--s_free_count];
+        }
+        s_hash[i] = h;
+        melee_wii_copy(copy_of(g, s_cur[i]), (const u8*) g->ea, g->len);
+        *bytes += g->len;
+        note_piece(g);
+        n++;
+    }
+    s_one_pass++;
+    return n;
+}
+
 /* 0xB1: keep the state the game is in before playing `frame` */
 void so_savestate_capture(s32 frame)
 {
     u64 t, t_pages, t_scan, t_copy, t_clear;
     u32 took, bytes = 0, n = 0;
-    int keep_records, cand;
+    int keep_records, cand, one_pass;
     Capture* c;
     u32 level;
     if (!s_ready) {
@@ -1512,7 +1653,14 @@ void so_savestate_capture(s32 frame)
     cand = mark_written(CHECKS);
     t_pages = so_time_us();
     melee_wii_audio_guard();
-    if (s_compare_mirror) {
+    if (s_cap_count >= CAPTURES) {
+        drop_oldest(); /* (as below: before the check, so that its room counts) */
+    }
+    one_pass = !s_compare_mirror && !s_hash_by_window && !melee_wii_copy_by_dma() && !CHECKS &&
+               (s_cap_count == 0 || room_for((u32) cand));
+    if (one_pass) {
+        n = (u32) cand; /* (at most) */
+    } else if (s_compare_mirror) {
         if (s_fast_base && !CHECKS && !s_cap_count && cand <= 2048) {
             /* No undo history is live. Replacing each marked piece
              * gives the same base image without first reading MEM2. */
@@ -1559,7 +1707,10 @@ void so_savestate_capture(s32 frame)
     c->serial = ++s_capture_serial;
     c->first = s_rec_head;
     melee_wii_copy_begin();
-    for (u32 k = 0; k < n; k++) {
+    if (one_pass) {
+        n = capture_one_pass(cand, keep_records, &bytes);
+    }
+    for (u32 k = 0; !one_pass && k < n; k++) {
         int i = s_marked[k];
         const Seg* g = &s_segs[i];
         if (k && !(k & 255))
@@ -1599,7 +1750,7 @@ void so_savestate_capture(s32 frame)
     if (!keep_records) {
         s_rec_tail = s_rec_head;
     }
-    clear_changed();
+    clear_dirty(0);
     t_clear = so_time_us();
     if (CHECKS && s_stats.captures < 3) {
         check_pieces("after a capture", 0);
@@ -1755,6 +1906,7 @@ void so_savestate_load(s32 frame, const u8* preserve)
     int has_reads = reads && s_landed[(reads - 1) % LANDED_MAX].serial >= s_caps[target].serial;
     t_hash = so_time_us();
     melee_wii_audio_guard();
+    const int chained = !melee_wii_copy_by_dma();
     for (int again = 0; again < 2; again++) {
         melee_wii_copy_begin();
         for (int k = 0; k < total; k++) {
@@ -1768,6 +1920,9 @@ void so_savestate_load(s32 frame, const u8* preserve)
                     if (!s_compare_mirror)
                         s_hash[i] = piece_hash(g);
                     s_landed_kept++;
+                } else if (chained && g->len == BUF_SIZE) {
+                    const Seg* h = k + 1 < total ? &s_segs[s_marked[k + 1]] : NULL;
+                    melee_wii_copy_chained((u8*) g->ea, image, h != NULL ? copy_of(h, s_cur[h - s_segs]) : NULL);
                 } else {
                     melee_wii_copy((u8*) g->ea, image, g->len);
                 }
@@ -1789,9 +1944,20 @@ void so_savestate_load(s32 frame, const u8* preserve)
     }
     s_cap_count = 0;
     s_rec_tail = s_rec_head;
-    /* (the table again: the CPU's stores since, the ends of pieces) */
-    melee_wii_mmu_refresh();
-    clear_changed();
+    /* the pages put back were stored to: their bits too. (s_marked is by page but for the end's, by capture: the same
+     * page more than once in a row is skipped, elsewhere it only costs a look.) */
+    for (int k = 0; k < total; k++) {
+        const Seg* g = &s_segs[s_marked[k]];
+        u32 page = g->ea & ~0xFFFu;
+        if (g->tracked && (s_dirty_count == 0 || s_dirty[s_dirty_count - 1] != page)) {
+            if (s_dirty_count == (int) (sizeof(s_dirty) / sizeof(s_dirty[0]))) {
+                melee_wii_mmu_clear_pages(s_dirty, s_dirty_count, 1);
+                s_dirty_count = 0;
+            }
+            s_dirty[s_dirty_count++] = page;
+        }
+    }
+    clear_dirty(1);
     if (CHECKS && s_stats.loads < 3) {
         check_pieces("after a load", 0);
     }

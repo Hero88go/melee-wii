@@ -124,6 +124,7 @@ typedef struct TickTaskView {
 } TickTaskView;
 static OSTime s_queue_seen;   /* the last call that found an entry, or the loop's first call */
 static OSTime s_queue_call;   /* the last call */
+static OSTime s_flag_seen;    /* (1.2.82) the first call that found Slippi's rollback flag on, of those in a row; 0: off */
 static u32 s_revivals;
 
 /* Slippi's online data (Slippi 3.7.0's Online.s, checked with its assembler): the game's pointer to it, and the
@@ -142,14 +143,23 @@ u8 melee_wii_pad_queue_watch(u8 count, OSAlarm* alarm, OSTime period, OSAlarmHan
         s_queue_seen = now;
     }
     s_queue_call = now;
-    if (count != 0 || now - s_queue_seen < OSMillisecondsToTicks(100) || handler == NULL) {
-        return count;
-    }
     u32 scene = *(volatile u32*) SCENE_CONTROLLER;
     const int online = (((scene << 8) | (scene >> 24)) & 0xFFFF) == SCENE_ONLINE_IN_GAME;
     u32 odb = *(volatile u32*) ODB_POINTER;
     volatile u8* o = (online && odb >= 0x80000000u && odb < 0x94000000u) ? (volatile u8*) odb : NULL;
-    const int stuck = o != NULL && o[ODB_ROLLBACK_IS_ACTIVE] == 1;
+    /* (1.2.82) A stall of the opponent's empties the queue for longer than this watch's time, and the input that ends
+     * it can start a rollback: the flag is then new, not stuck, and turning it off dropped that rollback (players'
+     * logs: "empty 100 ms ... rollback flag cleared", one of them before a desync). The loop leaves at once for a
+     * rollback, so only a flag on in every call for the whole time is a stuck one. */
+    if (count != 0 || o == NULL || o[ODB_ROLLBACK_IS_ACTIVE] != 1) {
+        s_flag_seen = 0;
+    } else if (s_flag_seen == 0) {
+        s_flag_seen = now;
+    }
+    if (count != 0 || now - s_queue_seen < OSMillisecondsToTicks(100) || handler == NULL) {
+        return count;
+    }
+    const int stuck = s_flag_seen != 0 && now - s_flag_seen >= OSMillisecondsToTicks(100);
     AlarmSlot* slot = slot_of(alarm, FALSE);
     const TickTaskView* t = slot != NULL ? (const TickTaskView*) slot->wd : NULL;
     const int scheduled = t != NULL && t->fn != NULL;
@@ -169,6 +179,7 @@ u8 melee_wii_pad_queue_watch(u8 count, OSAlarm* alarm, OSTime period, OSAlarmHan
          * reentrant; a renew from here stalled the match in the 12-15 tests). */
         o[ODB_ROLLBACK_IS_ACTIVE] = 0;
         o[ODB_SHOULD_FORCE_PAD_RENEW] = 1;
+        s_flag_seen = 0;
     }
     if (!online && slot != NULL && !scheduled) {   /* the game's own alarm, stopped: on again, one renew now */
         OSCancelAlarm(alarm);

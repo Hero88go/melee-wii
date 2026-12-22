@@ -26,6 +26,7 @@
 
 #include "launcher/bailey.h"
 #include "launcher/font.h"
+#include "taunt_art.h"
 #include "slippi/so_logsend.h"
 
 #define BADGE_W 64
@@ -93,6 +94,11 @@ typedef struct Sprite {
 static u8 s_badge_pix[4][BADGE_W * BADGE_H * 4] __attribute__((aligned(32)));
 static Sprite s_badge[4];
 static Sprite s_panel;
+/* the emoji over a fighter that taunts, a slot each */
+#define TAUNT_W 32
+#define TAUNT_H 36
+static u8 s_taunt_pix[4][TAUNT_W * TAUNT_H * 4] __attribute__((aligned(32)));
+static Sprite s_taunt[4];
 static u8* s_face_pix[2];
 static volatile int s_face_wanted;
 static int s_face_made;
@@ -291,7 +297,7 @@ void melee_wii_hud_paint(void* frame)
     }
     u32 now = VIGetRetraceCount(), a = (u32) frame;
     Sprite faces[FACES_MAX];
-    const Sprite* active[FACES_MAX + 6];
+    const Sprite* active[FACES_MAX + 10];
     int nfaces = 0, count = 0;
     u32* fb;
     if (!a || (a & 31u) || (a >= 0x14000000u && a < 0x80000000u)) {
@@ -321,6 +327,9 @@ void melee_wii_hud_paint(void* frame)
     for (int i = 0; i < 4; i++)
         if (live(&s_badge[i], now))
             active[count++] = &s_badge[i];
+    for (int i = 0; i < 4; i++)
+        if (live(&s_taunt[i], now))
+            active[count++] = &s_taunt[i];
     if (live(&s_panel, now))
         active[count++] = &s_panel;
     if (paused) {
@@ -745,8 +754,120 @@ static int s_graph_at;
 static u32 s_last_loads, s_last_waits, s_rollbacks;
 static s32 s_last_frame = -999;
 
+/* ---- taunt emojis (the game's thread) ----------------------------------- */
+
+void* Player_GetEntity(s32 slot);
+float Player_800360D8(s32 slot);
+void* Camera_80030A50(void);
+
+#define TAUNT_RIGHT 264 /* ftCommon's AppealSR and AppealSL */
+#define TAUNT_LEFT 265
+#define TAUNT_FRAMES 180
+#define TAUNT_HELD 4 /* seen this many frames: a rollback's wrong guess never shows one */
+
+static u32 s_taunt_rand = 0x789123;
+static u8 s_taunt_seen[4], s_taunt_left[4];
+static s32 s_taunt_frame = -999;
+
+static int taunting(int slot)
+{
+    u32 gobj = (u32) Player_GetEntity(slot), fp;
+    if (!in_mem1(gobj) || !in_mem1(fp = *(const u32*) (gobj + 0x2C))) {
+        return 0;
+    }
+    s32 state = *(const s32*) (fp + 0x10);
+    return state == TAUNT_RIGHT || state == TAUNT_LEFT;
+}
+
+/* the emoji in its bubble: a rounded plate with a point under it */
+static void taunt_make(int slot)
+{
+    u8* pix = s_taunt_pix[slot];
+    const u8* art;
+    s_taunt_rand = s_taunt_rand * 1664525u + 1013904223u + VIGetRetraceCount();
+    art = TAUNT_YUVA[(s_taunt_rand >> 9) % TAUNT_ICONS];
+    s_taunt[slot].until = 0;
+    __asm__ volatile("" ::: "memory");
+    memset(pix, 0, sizeof(s_taunt_pix[slot]));
+    for (int y = 0; y < 31; y++) {
+        int cut = y < 4 ? 4 - y : y > 26 ? y - 26 : 0;
+        for (int x = cut; x < TAUNT_W - cut; x++) {
+            int edge = y == 0 || y == 30 || x == cut || x == TAUNT_W - 1 - cut;
+            put(pix, TAUNT_W, TAUNT_H, x, y, edge ? 0xFFFFFF : 0x14223C, edge ? 255 : 215);
+        }
+    }
+    for (int y = 0; y < 5; y++) {
+        for (int x = y - 5; x <= 4 - y; x++) {
+            put(pix, TAUNT_W, TAUNT_H, TAUNT_W / 2 + x, 31 + y, 0xFFFFFF, 255);
+        }
+    }
+    for (int y = 0; y < 24; y++) {
+        for (int x = 0; x < 24; x++) {
+            const u8* p = art + (y * 24 + x) * 4;
+            u8* q = pix + ((y + 3) * TAUNT_W + x + 4) * 4;
+            if (p[3] > 127) {
+                memcpy(q, p, 3);
+                q[3] = 255;
+            }
+        }
+    }
+    s_taunt[slot].yuva = pix;
+    s_taunt[slot].w = TAUNT_W;
+    s_taunt[slot].h = TAUNT_H;
+}
+
+static void taunt_frame(s32 frame)
+{
+    if (frame < s_taunt_frame - 15 || frame > s_taunt_frame + 120) {
+        memset(s_taunt_seen, 0, sizeof(s_taunt_seen)); /* another game */
+        memset(s_taunt_left, 0, sizeof(s_taunt_left));
+    } else if (frame <= s_taunt_frame) {
+        return; /* (a rollback's frames again) */
+    }
+    s_taunt_frame = frame;
+    for (int i = 0; i < 4; i++) {
+        Vec at, on;
+        void* camera;
+        if (Player_GetPlayerSlotType(i) == 3) { /* nobody there */
+            continue;
+        }
+        if (!taunting(i)) {
+            s_taunt_seen[i] = 0;
+        } else if (s_taunt_seen[i] < TAUNT_HELD && ++s_taunt_seen[i] == TAUNT_HELD) {
+            taunt_make(i);
+            s_taunt_left[i] = TAUNT_FRAMES;
+        }
+        if (s_taunt_left[i] == 0) {
+            continue;
+        }
+        s_taunt_left[i]--;
+        camera = Camera_80030A50();
+        if (!in_mem1((u32) camera) || !in_mem1(*(const u32*) ((u32) camera + 0x28)) ||
+            (ifAll_IsHUDHidden() & 0xFF) != 0 || !in_mem1((u32) Player_GetEntity(i))) {
+            continue;
+        }
+        Player_LoadPlayerCoords(i, &at);
+        at.y += Player_800360D8(i);
+        lbVector_WorldToScreen(*(void**) ((u32) camera + 0x28), &at, &on, 0);
+        if (!(on.x > 0.0f && on.x < 640.0f && on.y > 0.0f && on.y < 480.0f)) {
+            continue; /* (off the screen, or not a number) */
+        }
+        {
+            int x = ((int) (on.x * (float) s_fbw / 640.0f) - TAUNT_W / 2) & ~1;
+            int y = (int) (on.y * (float) s_fbh / 480.0f) - TAUNT_H - 26;
+            s_taunt[i].x = x < 0 ? 0 : x > s_fbw - TAUNT_W ? s_fbw - TAUNT_W : x;
+            s_taunt[i].y = y < 0 ? 0 : y;
+            __asm__ volatile("" ::: "memory");
+            s_taunt[i].until = VIGetRetraceCount() + 3;
+        }
+    }
+}
+
 void melee_wii_hud_net(s32 frame, u32 ping_us, u32 delay, u32 loads, u32 waited)
 {
+    if (s_hud_on & 8) {
+        taunt_frame(frame);
+    }
     if (!(s_hud_on & 4)) {
         return;
     }

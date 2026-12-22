@@ -236,6 +236,7 @@ void melee_wii_launch(void)
     so.early_inputs = s.early_inputs;
     so.net_overlay = s.net_overlay;
     so.dev_tag = s.dev_tag;
+    so.taunt_emoji = s.taunt_emoji;
     so.css_code = s.css_code;
     so.pal = s.pal;
     so.mods = s.mods;

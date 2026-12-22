@@ -359,7 +359,8 @@ int so_wii_start(const SoWiiSettings* settings)
         if (dev_tag)
             so_log("wii: Player tags on for a test (/slippi/player_tags_test.txt)");
         int mask = (dev_tag ? 1 : 0) | (settings->css_code ? 2 : 0) |
-                   (settings->online && settings->net_overlay ? 4 : 0);
+                   (settings->online && settings->net_overlay ? 4 : 0) |
+                   (settings->online && settings->taunt_emoji ? 8 : 0);
         if (melee_wii_hud_enable != NULL)
             melee_wii_hud_enable(mask);
         if (dev_tag && melee_wii_dev_tag_patch != NULL)

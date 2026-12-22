@@ -1023,7 +1023,7 @@ static const char* const STAGES[] = { "Off", "Pok\xC3\xA9mon Stadium", "All" };
 static const char* const GAMEPLAY[] = { "Off", "Ledge grab limit", "Wobbling limit", "Both" };
 static const char* const SCREEN[] = { "4:3", "Widescreen 16:9", "16:9, 4:3 inside", "Auto" };
 
-static void settings(LauncherSettings* s)
+static void settings_rows(LauncherSettings* s)
 {
     int rumble = slippi_get_rumble(), delay = delay_row_of_key(slippi_get_choice("input_delay", DELAY_KEYS, 11));
     const int saved_delay = delay;
@@ -1045,6 +1045,8 @@ static void settings(LauncherSettings* s)
           "Ping, delay frames, rollbacks and a ping graph in a corner of online games." },
         { "In game", "Player tags", ON_OFF, 2, &s->dev_tag,
           "Animated DEV and rainbow GOAT tags for recognized players." },
+        { NULL, "Taunt emojis", ON_OFF, 2, &s->taunt_emoji,
+          "An emoji over a fighter that taunts in online games. Only you see it." },
         { NULL, "Fast polling", ON_OFF, 2, &s->fast_poll,
           "Experimental 2 ms GameCube polling. Keeps predictions separate. Off for half VB." },
         { NULL, "Bailey code", ON_OFF, 2, &s->css_code,
@@ -1169,6 +1171,17 @@ static void settings(LauncherSettings* s)
     }
     if (slippi_get_connection() != 0) {
         slippi_set_connection(0); /* (the old Wi-Fi/Wired choice: the connection is Wii Settings' now) */
+    }
+}
+
+/* A change is on the card as the page is left: a Wii switched off, or left through Exit, before the next game kept
+ * the old choice. */
+static void settings(LauncherSettings* s)
+{
+    LauncherSettings before = *s;
+    settings_rows(s);
+    if (memcmp(&before, s, sizeof(before)) != 0) {
+        launcher_settings_save(s, LAUNCHER_SETTINGS);
     }
 }
 

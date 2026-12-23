@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <wiiuse/wpad.h>
 
+#include "../gcadapter.h"
+
 #define REPEAT_FIRST 22 /* frames before a held direction repeats */
 #define REPEAT_NEXT 6
 
@@ -98,6 +100,14 @@ static u32 held_now(void)
     for (int i = 0; i < 4; i++) {
         u16 b = PAD_ButtonsHeld(i);
         s8 sx = PAD_StickX(i), sy = PAD_StickY(i);
+        u16 ab;
+        s8 as[4];
+        u8 at[2];
+        if (melee_wii_gca_read(i, &ab, as, at)) { /* on a Wii U's adapter (or both, in the menus) */
+            b |= ab;
+            sx = as[0] > 50 || as[0] < -50 ? as[0] : sx;
+            sy = as[1] > 50 || as[1] < -50 ? as[1] : sy;
+        }
         if ((b & PAD_BUTTON_UP) || sy > 50) held |= IN_UP;
         if ((b & PAD_BUTTON_DOWN) || sy < -50) held |= IN_DOWN;
         if ((b & PAD_BUTTON_LEFT) || sx < -50) held |= IN_LEFT;

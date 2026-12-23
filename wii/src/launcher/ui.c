@@ -25,6 +25,7 @@
 #include "mods.h"
 
 /* wii/src/dvd.c, wii/src/launcher.c, wii/src/main.c, wii/src/slippi */
+int melee_wii_gca_read(int chan, u16* buttons, s8 sticks[4], u8 triggers[2]); /* gcadapter.c */
 int melee_wii_disc_open(char* path, int path_size, char* id, int* revision);
 int melee_wii_game_check_bad(char* out, int size, int looks); /* game_check.c */
 void melee_wii_game_check_all(int on);
@@ -1309,7 +1310,13 @@ static int b_held(void)
     for (int i = 0; i < 20; i++) {
         connected |= PAD_ScanPads();
         for (int c = 0; c < 4; c++) {
-            if (PAD_ButtonsHeld(c) & PAD_BUTTON_B) {
+            u16 b = 0;
+            s8 sticks[4];
+            u8 triggers[2];
+            if (melee_wii_gca_read(c, &b, sticks, triggers)) { /* a Wii U's adapter */
+                connected = 1;
+            }
+            if ((PAD_ButtonsHeld(c) | b) & PAD_BUTTON_B) {
                 return 1;
             }
         }

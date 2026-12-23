@@ -13,6 +13,7 @@
 
 #include "melee_wii.h"
 #include "ogc_bridge.h"
+#include "gcadapter.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -281,6 +282,33 @@ BOOL PADInit(void)
     return TRUE;
 }
 
+/* (1.2.85) A port without a GameCube controller takes the one in that port of a Wii U's GameCube adapter
+ * (gcadapter.c) */
+static u32 adapter_ports(PADStatus* status)
+{
+    u32 present = 0;
+    for (int chan = 0; chan < 4; chan++) {
+        PADStatus* pad = &status[chan];
+        u16 buttons;
+        s8 sticks[4];
+        u8 triggers[2];
+        if (pad->err != PAD_ERR_NO_CONTROLLER || !melee_wii_gca_read(chan, &buttons, sticks, triggers)) {
+            continue;
+        }
+        memset(pad, 0, sizeof(*pad));
+        pad->button = buttons;
+        pad->stickX = sticks[0];
+        pad->stickY = sticks[1];
+        pad->substickX = sticks[2];
+        pad->substickY = sticks[3];
+        pad->triggerLeft = triggers[0];
+        pad->triggerRight = triggers[1];
+        pad->err = PAD_ERR_NONE;
+        present |= 0x80000000u >> chan;
+    }
+    return present;
+}
+
 /* A port without a GameCube controller takes the Classic Controller of the
  * Remote with its number, if there is one */
 static u32 classic_ports(PADStatus* status)
@@ -330,6 +358,19 @@ static u32 s_early_r;
 static volatile int s_early_new;
 static int s_early_checked;
 
+/* The adapter's thread, at each of its reports: the same for a controller on it, when the console's own ports have none */
+static void adapter_poll(const u8 pad[8])
+{
+    for (int chan = 0; chan < PAD_MAX_CONTROLLERS; chan++) {
+        if (s_early[chan].err == PAD_ERR_NONE && s_early_r != 0) {
+            return;
+        }
+    }
+    if (so_suggest_poll_pad != NULL) {
+        so_suggest_poll_pad(pad);
+    }
+}
+
 static void early_poll(uint32_t irq, void* ctx)
 {
     (void) irq;
@@ -361,6 +402,7 @@ static u32 read_pads(PADStatus* status)
         }
         if (so_wii_early_inputs != NULL && so_wii_early_inputs()) {
             s_early_on = SIRegisterPollingHandler((__OSInterruptHandler) early_poll);
+            melee_wii_gca_listen(adapter_poll);
             if (s_early_on) {
                 SI_SetSamplingRate(EARLY_POLL_MS);
             }
@@ -388,6 +430,7 @@ void melee_wii_hud_pads(PADStatus* status);
 u32 PADRead(PADStatus* status)
 {
     u32 r = read_pads(status);
+    r |= adapter_ports(status);
     r |= classic_ports(status);
     if (s_steps != 0) {
         play_script(status);
@@ -440,6 +483,7 @@ void PADControlMotor(s32 chan, u32 command)
         }
     }
     PAD_ControlMotor(chan, command);
+    melee_wii_gca_rumble(chan, command == PAD_MOTOR_RUMBLE);
 }
 
 /* The controllers' polling rate, as the SDK sets it: Melee asks for a poll

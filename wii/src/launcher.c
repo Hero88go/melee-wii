@@ -169,6 +169,10 @@ void melee_wii_launch(void)
     /* A USB drive, for a mod's image or cheats on it: the disc's
      * own lookup (dvd.c) mounts it only when the SD card has no image */
     wl_platform_fs_mount(WL_DEVICE_USB);
+    {
+        void melee_wii_gca_start(void); /* gcadapter.c: GameCube controllers on a Wii U's adapter, from here on */
+        melee_wii_gca_start();
+    }
     launcher_settings_load(&s, LAUNCHER_SETTINGS);
     before = s;
     {

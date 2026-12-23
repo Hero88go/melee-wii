@@ -558,6 +558,9 @@ static int s_have_loader_stub;
 
 void AIStopDMA(void);
 void melee_wii_dvd_stop(void);
+void melee_wii_gca_stop(void); /* gcadapter.c */
+int melee_wii_gca_used(void);
+int mu_lan_active(void) __attribute__((weak));
 void so_socket_close(void) __attribute__((weak));
 
 static void keep_loader_stub(void)
@@ -611,6 +614,7 @@ static void before_exit(void)
         so_socket_close();
     }
     melee_wii_wc24_resume();
+    melee_wii_gca_stop();
     melee_wii_dvd_stop();
     if (s_have_loader_stub && memcmp((const void*) LOADER_STUB, s_loader_stub, LOADER_STUB_SIZE) != 0) {
         WL_LOG_W("melee", "the loader's stub was written over: put back");
@@ -736,6 +740,9 @@ int melee_wii_run_dol(const u8* dol, u32 len, char* why, int why_size)
     _fcloseall_r(_REENT);
     wl_platform_fs_unmount(WL_DEVICE_SD);
     wl_platform_fs_unmount(WL_DEVICE_USB);
+    if (melee_wii_gca_used() && (mu_lan_active == NULL || !mu_lan_active())) {
+        USB_Deinitialize(); /* (IOS stays as it is for the next program, which opens the adapter again) */
+    }
     SYS_ResetSystem(SYS_SHUTDOWN, 0, 0);
     level = IRQ_Disable();
     (void) level;

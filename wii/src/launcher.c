@@ -177,7 +177,9 @@ void melee_wii_launch(void)
     }
     /* written only when changed: the fewer writes to the card the better */
     {
+        void melee_wii_game_check_all(int on);
         int ui = launcher_ui(&s);
+        melee_wii_game_check_all(0);
         launcher_art_free();
         if (ui == 0 && memcmp(&before, &s, sizeof(s)) != 0) {
             launcher_settings_save(&s, LAUNCHER_SETTINGS);

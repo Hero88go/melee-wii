@@ -8,6 +8,7 @@
 
 #include "melee_wii.h"
 #include "ogc_bridge.h"
+#include "game_check.h"
 
 #include <ctype.h>
 #include <malloc.h>
@@ -98,6 +99,62 @@ static void publish_fst(void)
 static void publish_fst(void) {}
 #endif
 
+/* (1.2.84) The game's image, a place and then a read of its one handle: one at a time, and the bytes checked
+ * (game_check.c) before anyone has them */
+static ogc_mutex_t s_read_lock;
+static int s_mod_image; /* melee_wii_disc_use: a mod, on its own image */
+
+static int read_again(u32 offset, void* dst, u32 len)
+{
+    return wl_platform_fs_read_at(s_file, offset, dst, len) == WL_OK ? 0 : -1;
+}
+
+static WlResult read_game(u32 offset, void* dst, u32 len)
+{
+    WlResult r;
+    if (s_read_lock != 0) {
+        LWP_MutexLock(s_read_lock);
+    }
+    r = wl_platform_fs_read_at(s_file, offset, dst, len);
+    if (r == WL_OK) {
+        melee_wii_game_check(offset, dst, len, read_again);
+    }
+    if (s_read_lock != 0) {
+        LWP_MutexUnlock(s_read_lock);
+    }
+    return r;
+}
+
+int melee_wii_disc_has_files(void)
+{
+    return s_file != NULL && s_fst != NULL;
+}
+
+int melee_wii_disc_stamp(u32 stamp[3])
+{
+    struct stat st;
+    if (s_file == NULL || s_image_path == NULL || stat(s_image_path, &st) != 0) {
+        return -1;
+    }
+    stamp[0] = (u32) st.st_size;
+    stamp[1] = (u32) st.st_mtime;
+    stamp[2] = (u32) st.st_ctime;
+    return 0;
+}
+
+int melee_wii_dvd_waiting(void)
+{
+    return *(DVDCommandBlock* volatile*) &s_head != NULL || s_stopping;
+}
+
+/* The IO thread, for its other work (melee_wii_game_check_run) */
+void melee_wii_dvd_wake(void)
+{
+    if (s_thread != 0) {
+        melee_wii_defer(&s_kick);
+    }
+}
+
 static WlResult read_image(void* ctx, uint64_t off, void* buf, size_t n)
 {
     return wl_platform_fs_read_at(ctx, off, buf, (uint32_t) n);
@@ -126,6 +183,10 @@ static BOOL open_path(const char* path)
         return FALSE;
     }
     s_file = file;
+    melee_wii_game_check_reset(s_mod_image);
+    if (s_read_lock == 0) {
+        LWP_MutexInit(&s_read_lock, 0);
+    }
     s_image_path = path;
     return TRUE;
 }
@@ -135,6 +196,7 @@ static BOOL open_path(const char* path)
 int melee_wii_disc_use(const char* path)
 {
     static char chosen[128];
+    s_mod_image = 1;
     if (s_file != NULL) {
         wl_platform_fs_close(s_file);
         s_file = NULL;
@@ -548,6 +610,12 @@ static void* io_thread(void* arg)
     for (;;) {
         BOOL enabled = OSDisableInterrupts();
         while (s_head == NULL || s_stopping) {
+            if (!s_stopping && melee_wii_game_check_due()) {
+                OSRestoreInterrupts(enabled);
+                melee_wii_game_check_run();
+                enabled = OSDisableInterrupts();
+                continue;
+            }
             KThrQueueBlock(&s_wait, (uintptr_t) &s_head);
         }
         DVDCommandBlock* block = s_head;
@@ -584,17 +652,18 @@ static void* io_thread(void* arg)
             u32 from = offset > s_overlay_from ? offset : s_overlay_from;
             u32 to = offset + length < s_overlay_to ? offset + length : s_overlay_to;
             if (from > offset) {
-                r = wl_platform_fs_read_at(s_file, offset, block->addr, from - offset);
+                r = read_game(offset, block->addr, from - offset);
             }
             if (r == WL_OK) {
                 r = wl_platform_fs_read_at(s_file2, s_overlay_other + (from - s_overlay_from),
                                            (u8*) block->addr + (from - offset), to - from);
             }
             if (r == WL_OK && offset + length > to) {
-                r = wl_platform_fs_read_at(s_file, to, (u8*) block->addr + (to - offset), offset + length - to);
+                r = read_game(to, (u8*) block->addr + (to - offset), offset + length - to);
             }
         } else if (length != 0) {
-            r = wl_platform_fs_read_at(file, offset, block->addr, length);
+            r = file == s_file ? read_game(offset, block->addr, length)
+                               : wl_platform_fs_read_at(file, offset, block->addr, length);
         }
         if (so_gamelog_event != NULL) {
             /* (slippi/so_gamelog.c: the Diagnostics setting's record of an online game) */
@@ -659,6 +728,7 @@ static void* io_thread(void* arg)
  * no other started, so that the card can be unmounted under no read */
 void melee_wii_dvd_stop(void)
 {
+    melee_wii_game_check_all(0);
     s_stopping = TRUE;
     for (int i = 0; i < 100 && s_current != NULL; i++) {
         usleep(10000);
@@ -745,7 +815,7 @@ int melee_wii_disc_read(u32 offset, void* buf, u32 len)
     if (s_file == NULL || (u64) offset + len > s_gcm.size) {
         return -1;
     }
-    return wl_platform_fs_read_at(s_file, offset, buf, len) == WL_OK ? 0 : -1;
+    return read_game(offset, buf, len) == WL_OK ? 0 : -1;
 }
 
 /* The launcher (before the game's DVDInit): the image, if there is one,

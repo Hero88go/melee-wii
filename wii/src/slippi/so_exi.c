@@ -753,6 +753,7 @@ static u8 s_game_delay;
 static SoNpStats s_game_np;
 
 /* One line per game: how much the lockstep waited for the opponent. */
+void melee_wii_game_check_look(int why) __attribute__((weak));	/* wii/src/game_check.c */
 static void log_game(void)
 {
 	u64 us;
@@ -828,6 +829,8 @@ static void log_game(void)
 			(unsigned)p[0], (unsigned)p[1], (unsigned)((u64)p[2] * 4 / 243),
 			(unsigned)p[3], (unsigned)p[4], (unsigned)((u64)p[5] * 4 / 243));
 	}
+	if (melee_wii_game_check_look)
+		melee_wii_game_check_look(1);
 	so_log("game over: %u frames in %u ms (%u at 59.94 fps); waited %u frames (%u frames waited, longest %u), ping %u us",
 		(unsigned)x.game.frames, (unsigned)(us / 1000), (unsigned)expected, (unsigned)x.game.skips,
 		(unsigned)x.game.held, (unsigned)x.game.longest, (unsigned)so_np_take_avg_ping_us());
@@ -1009,6 +1012,8 @@ static void check_sums(s32 frame, int remotes)
 			if (s_sums.filter[i].odd_frame > 0)
 				so_log("desync: the first that differed was frame %d's", s_sums.filter[i].odd_frame);
 			log_samples(cf, i);
+			if (melee_wii_game_check_look)
+				melee_wii_game_check_look(2);	/* (1.2.84: the game's own files, on the disc and in memory) */
 		}
 	}
 }

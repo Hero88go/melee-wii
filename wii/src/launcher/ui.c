@@ -26,6 +26,8 @@
 
 /* wii/src/dvd.c, wii/src/launcher.c, wii/src/main.c, wii/src/slippi */
 int melee_wii_disc_open(char* path, int path_size, char* id, int* revision);
+int melee_wii_game_check_bad(char* out, int size, int looks); /* game_check.c */
+void melee_wii_game_check_all(int on);
 int melee_wii_disc_read(unsigned int offset, void* buf, unsigned int len);
 unsigned long long melee_wii_disc_size(void);
 int launcher_slippi_folder(void);
@@ -461,7 +463,13 @@ static void draw_main(int focus_index, const SlippiStatus* st)
             fit_string(&font_body, file, gfx_width() - cx - 192 - gfx_text_width(&font_body, line), 1, path, sizeof(path));
             snprintf(line + strlen(line), sizeof(line) - strlen(line), "%s", path);
         }
-        card_status(cx + 14, cy + 5, "Game file", s_disc_state == 0 && s_disc_revision == 2 ? 1 : s_disc_state == 0 ? -1 : 0,
+        /* (1.2.84) a fighter's file that is not Melee 1.02's: desyncs. Found behind this menu, or in an earlier game */
+        char bad[96];
+        const int wrong = s_disc_state == 0 ? melee_wii_game_check_bad(bad, sizeof(bad), 0) : 0;
+        if (wrong != 0) {
+            snprintf(line, sizeof(line), "Bad copy, can desync: %s", bad);
+        }
+        card_status(cx + 14, cy + 5, "Game file", s_disc_state == 0 && s_disc_revision == 2 && wrong == 0 ? 1 : s_disc_state == 0 ? -1 : 0,
                     s_disc_state == 0 ? line : s_disc_state == -1 ? "Missing game.iso" : "Invalid disc image");
         if (st->have_account) {
             snprintf(line, sizeof(line), "%s (%s)", st->name, st->code);
@@ -686,6 +694,7 @@ static void update_outcome(const char* title, unsigned int color, const char* li
 /* The release the check found, installed; then back to the Homebrew Channel (the new program starts from there) */
 static void install_update(void)
 {
+    melee_wii_game_check_all(0); /* (the card is wanted for the update) */
     char error[128];
     if (update_install(update_progress, error, sizeof(error)) < 0) {
         update_outcome("The update failed", RED, error, "Press A to continue");
@@ -1528,6 +1537,9 @@ int launcher_ui(LauncherSettings* s)
     SlippiStatus st;
     s_disc_state = melee_wii_disc_open(s_disc_path, sizeof(s_disc_path), s_disc_id, &s_disc_revision);
     s_mod_count = mods_scan(s_mods, MAX_MODS);
+    if (s_disc_state == 0 && s_disc_revision == 2) {
+        melee_wii_game_check_all(1);
+    }
     s_mod_pick = 0;
     s_yg_signed_in = yg_account(s_yg_name, sizeof(s_yg_name));
     /* Seimy 12-10: look for a newer release at start, in the background

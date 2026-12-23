@@ -3,6 +3,7 @@
 
 #include "melee_wii.h"
 #include "ogc_bridge.h"
+#include "game_check.h"
 
 #include <malloc.h>
 #include <stdlib.h>
@@ -135,6 +136,7 @@ static void copy(u32 type, u32 mainmem, u32 aram, u32 length)
         memcpy(s_aram + aram, main, length);
         /* The DSP reads ARAM's samples from memory, past the CPU's cache */
         DCFlushRange(s_aram + aram, length);
+        melee_wii_game_check_aram(mainmem, aram, length);
     } else {
         memcpy(main, s_aram + aram, length);
         melee_wii_note_load((u32) main, length);

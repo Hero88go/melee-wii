@@ -23,6 +23,8 @@ static int logs, uploads;
 void so_mutex_lock(SoMutex *m) { (void)m; }
 void so_mutex_unlock(SoMutex *m) { (void)m; }
 void so_event_signal(SoEvent *e) { (void)e; }
+void so_thread_below_game(int on) { (void)on; }
+int so_client_in_match(void) { return 0; }
 void so_log(const char *fmt, ...) { (void)fmt; logs++; }
 void so_logsend_trigger(const char *reason) { (void)reason; uploads++; }
 

@@ -19,6 +19,8 @@ typedef struct {
 	char msg[SO_WS_MESSAGE_MAX + 1];	/* the message being put together */
 	u32 msg_len;
 	int msg_open;	/* a fragmented message is in progress */
+	u32 close_code;	/* the other side's close frame's (0: none came) */
+	u32 pongs;	/* answers to so_ws_send_ping so far */
 	int closed;
 } SoWs;
 
@@ -27,6 +29,8 @@ typedef struct {
 int so_ws_open(SoWs *ws, SoTls *tls, const char *host, const char *path, u32 timeout_ms);
 /* Sends one text message. Returns 0 or < 0. */
 int so_ws_send_text(SoWs *ws, const char *text, u32 len);
+/* Sends a ping frame; its answer counts in ws->pongs. */
+void so_ws_send_ping(SoWs *ws);
 /* Sends a Close frame (code 1000). */
 void so_ws_send_close(SoWs *ws);
 

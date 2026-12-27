@@ -263,6 +263,32 @@ s32 so_thread_start(u32 (*entry)(void*), void* arg, void* stack_top, u32 stack_s
     return (s32) thread;
 }
 
+/* (libogc's main thread, the game's, runs at 64) */
+#define SO_BELOW_GAME_PRIORITY 50
+static volatile int s_below; /* threads below the game now */
+void so_thread_below_game(int on)
+{
+    u32 level;
+    if (!on) {
+        LWP_SetThreadPriority(LWP_GetSelf(), SO_THREAD_PRIORITY); /* first: below a loop that no longer sleeps, it would never get here */
+    }
+    level = IRQ_Disable();
+    s_below += on ? 1 : -1;
+    IRQ_Restore(level);
+    if (on) {
+        LWP_SetThreadPriority(LWP_GetSelf(), SO_BELOW_GAME_PRIORITY);
+    }
+}
+
+/* The game's frame loop spins until its next pad entry, so a thread below it would never run: while there is one, the
+ * loop sleeps a millisecond a turn instead (os_alarm.c). The game keeps all it needs, the handshake gets the rest. */
+void so_frame_loop_waits(void)
+{
+    if (s_below > 0) {
+        so_sleep_us(1000);
+    }
+}
+
 void so_capture_main_thread(void) {}
 
 /* Keep diagnostic TLS work below the game and the network worker.

@@ -200,6 +200,13 @@ void melee_wii_launch(void)
         }
     }
 
+    {
+        /* (pad.c: the buttons, in every mode) */
+        extern int melee_wii_remap[REMAP_BUTTONS], melee_wii_remap_port;
+        memcpy(melee_wii_remap, s.remap, sizeof(melee_wii_remap));
+        melee_wii_remap_port = s.remap_port;
+    }
+
     if (s.mode == LAUNCH_MOD) {
         /* a modded Melee on its own image (20XX), apart from Slippi */
         ModDisc mods[4];

@@ -86,7 +86,11 @@ static int run_connection(u32 id, const char *first, char *ticket, int ticket_si
 {
 	u32 opened, last_frame;
 	int joined = 0, pinged = 0;
-	if (so_tls_open(s_tls, s_host, s_addr, s_port, s_use_tls, HANDSHAKE_MS) < 0) {
+	int opened_tls;
+	so_thread_below_game(1);
+	opened_tls = so_tls_open(s_tls, s_host, s_addr, s_port, s_use_tls, HANDSHAKE_MS);
+	so_thread_below_game(0);
+	if (opened_tls < 0) {
 		so_log("mm: connecting to the service failed (%s)", so_tls_error_text(s_tls));
 		return RUN_CONNECT_FAILED;
 	}

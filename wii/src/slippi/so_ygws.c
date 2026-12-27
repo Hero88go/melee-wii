@@ -19,10 +19,17 @@
 #include "string.h"
 #include "bearssl.h"
 
-#define HANDSHAKE_MS 10000
+#define HANDSHAKE_MS 15000	/* (1.2.86: 10 s; below the game it takes longer) */
 #define HTTP_WAIT_MS 10000
 #define POLL_MS 100
 #define QUEUE_PING_MS 15000
+#define QUEUE_SILENT_MS 50000	/* three pings without an answer */
+#define QUEUE_REOPEN_MS 30000
+#define TICKET_RENEW_MS 240000
+#define RENEW_CONNECT_MS 8000	/* a match may be waiting for it */
+#define RENEW_ANSWER_MS 5000
+#define QUEUE_QUICK_MS 10000	/* a queue that closes this soon, */
+#define QUEUE_QUICK_MAX 5	/* this often in a row, is not taking this search */
 #define ROOM_PING_MS 5000
 #define CAND_EVERY_MS 1000
 #define CAND_WAIT_MS 15000	/* yougame_link.cpp: an opponent who never answers */
@@ -88,9 +95,15 @@ static void set_state(u32 id, SoYgwsState st)
 	so_mutex_unlock(&s_lock);
 }
 
+static int s_quiet;	/* (the session thread's) a ticket's renewal: a refusal is only logged */
+
 static void fail(u32 id, const char *text)
 {
 	int active;
+	if (s_quiet) {
+		so_log("yg: the renewal: %s", text);
+		return;
+	}
 	so_mutex_lock(&s_lock);
 	/* Slippi may win Both Unranked while YouGame's HTTP request is pending.
 	 * A cancelled or replaced request must not revive the search or upload
@@ -210,7 +223,81 @@ static int dechunk(char *body, int len)
 	return out;
 }
 
-/* One request on a fresh connection (Connection: close). The answer's body,
+/* (1.2.86) Every handshake of this thread's: below the game, or the character select froze for each */
+static int tls_open(SoTls *t, const char *host, u32 addr, u16 port, int tls)
+{
+	int res;
+	const int below = !so_client_in_match();	/* (a match's room opened again: at once, as before) */
+	if (below)
+		so_thread_below_game(1);
+	res = so_tls_open(t, host, addr, port, tls, s_quiet ? RENEW_CONNECT_MS : HANDSHAKE_MS);
+	if (below)
+		so_thread_below_game(0);
+	return res;
+}
+
+/* (1.2.86) The site's connection stays open between requests: a search made four to seven, a sign-in one every few
+ * seconds, each with a handshake of its own. */
+#define KEEP_MS 30000
+static int s_keep;	/* s_http is open, its last answer read to its end */
+static int s_keep_tls;
+static u16 s_keep_port;
+static u32 s_keep_at;
+static char s_keep_host[64];
+
+static void http_drop(void)
+{
+	if (s_keep)
+		so_tls_close(s_http);
+	s_keep = 0;
+}
+
+/* 1 when the answer in s_resp (len bytes, NUL-terminated) is whole and its connection can take another request */
+static int http_whole(int len)
+{
+	char v[32];
+	char *split = strstr(s_resp, "\r\n\r\n");
+	int head, whole = 0;
+	if (!split)
+		return 0;
+	head = (int)(split + 4 - s_resp);
+	if (strncmp(s_resp + 9, "204", 3) == 0 || strncmp(s_resp + 9, "304", 3) == 0)
+		return 1;	/* (never a body) */
+	*split = '\0';
+	if (header_value(s_resp, "transfer-encoding", v, sizeof(v)) == 0 && strstr(v, "chunked")) {
+		/* chunk by chunk to the empty one */
+		int at = head;
+		while (at < len) {
+			char *end = strstr(s_resp + at, "\r\n");
+			long n = 0;
+			const char *p;
+			if (!end)
+				break;
+			for (p = s_resp + at; p < end; p++) {
+				int d = *p >= '0' && *p <= '9' ? *p - '0' : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10
+					: *p >= 'A' && *p <= 'F' ? *p - 'A' + 10 : -1;
+				if (d < 0 || n > RESP_MAX)
+					break;
+				n = n * 16 + d;
+			}
+			at = (int)(end + 2 - s_resp);
+			if (n == 0) {
+				whole = len - at >= 2 && s_resp[at] == '\r' && s_resp[at + 1] == '\n';	/* (trailers: not kept) */
+				break;
+			}
+			if (n > len - at)
+				break;
+			at += (int)n + 2;
+		}
+	} else if (header_value(s_resp, "content-length", v, sizeof(v)) == 0) {
+		long n = so_parse_long(v, NULL);
+		whole = n >= 0 && len - head >= n;
+	}
+	*split = '\r';
+	return whole;
+}
+
+/* One request, on the connection the last one left or a fresh one. The answer's body,
  * NUL-terminated, is left in s_resp. Returns its length, or < 0 when no
  * answer came (status 0). */
 static int http_once(u32 id, const char *method, const char *url, const char *type, const char *body, const char *bearer,
@@ -222,27 +309,39 @@ static int http_once(u32 id, const char *method, const char *url, const char *ty
 	int tls, n, total = 0, blen = body ? (int)strlen(body) : 0;
 	u32 addr;
 	char *split;
+	int whole = 0, reused;
 	*status = 0;
 	if (split_url(url, host, sizeof(host), &port, &tls, path, sizeof(path)) < 0)
 		return -1;
 	so_log("yg: %s %s%.40s", method, host, path);
-	if (so_resolve(host, &addr) < 0) {
-		so_log("yg: could not resolve %s", host);
-		return -2;
+	if (s_keep && (s_keep_port != port || s_keep_tls != tls || strcmp(s_keep_host, host) != 0 ||
+		so_time_ms() - s_keep_at > KEEP_MS))
+		http_drop();
+	reused = s_keep;
+again:
+	total = 0;
+	if (!s_keep) {
+		u32 t0;
+		if (so_resolve(host, &addr) < 0) {
+			so_log("yg: could not resolve %s", host);
+			return -2;
+		}
+		so_log("yg: %s is %u.%u.%u.%u; connecting", host, (unsigned)(addr >> 24), (unsigned)(addr >> 16) & 0xFF,
+			(unsigned)(addr >> 8) & 0xFF, (unsigned)addr & 0xFF);
+		t0 = so_time_ms();
+		if (tls_open(s_http, host, addr, port, tls) < 0) {
+			so_log("yg: connecting to %s failed (%s)", host, so_tls_error_text(s_http));
+			return -3;
+		}
+		so_log("yg: connected to %s (%u ms)", host, (unsigned)(so_time_ms() - t0));
 	}
-	so_log("yg: %s is %u.%u.%u.%u; connecting", host, (unsigned)(addr >> 24), (unsigned)(addr >> 16) & 0xFF,
-		(unsigned)(addr >> 8) & 0xFF, (unsigned)addr & 0xFF);
-	if (so_tls_open(s_http, host, addr, port, tls, HANDSHAKE_MS) < 0) {
-		so_log("yg: connecting to %s failed (%s)", host, so_tls_error_text(s_http));
-		return -3;
-	}
-	so_log("yg: connected to %s", host);
+	s_keep = 0;	/* until this answer is whole */
 	if (port != (tls ? 443 : 80))
 		so_snprintf(hosthdr, sizeof(hosthdr), "%s:%u", host, (unsigned)port);
 	else
 		strlcpy(hosthdr, host, sizeof(hosthdr));
 	n = so_snprintf(req, sizeof(req), "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: melee-wii\r\n"
-		"Accept: application/json\r\nConnection: close\r\n", method, path, hosthdr);
+		"Accept: application/json\r\nConnection: keep-alive\r\n", method, path, hosthdr);
 	if (bearer && bearer[0])
 		n += so_snprintf(req + n, sizeof(req) - n, "Authorization: Bearer %s\r\n", bearer);
 	if (body)
@@ -252,25 +351,49 @@ static int http_once(u32 id, const char *method, const char *url, const char *ty
 		(blen && so_tls_write(s_http, body, (u32)blen) < 0)) {
 		so_tls_close(s_http);
 		memset(req, 0, sizeof(req));	/* it held the access token */
+		if (reused && !stopped(id)) {	/* the site had closed the kept connection: a fresh one */
+			reused = 0;
+			goto again;
+		}
 		return -4;
 	}
 	memset(req, 0, sizeof(req));
 	while (total < RESP_MAX - 1 && !stopped(id)) {
-		int r = so_tls_read(s_http, s_resp + total, (u32)(RESP_MAX - 1 - total), HTTP_WAIT_MS);
+		int r = so_tls_read(s_http, s_resp + total, (u32)(RESP_MAX - 1 - total), s_quiet ? RENEW_ANSWER_MS : HTTP_WAIT_MS);
 		if (r <= 0)
 			break;
 		total += r;
+		s_resp[total] = '\0';
+		if ((whole = http_whole(total)) != 0)
+			break;
 	}
-	so_tls_close(s_http);
 	s_resp[total] = '\0';
-	if (total < 12 || strncmp(s_resp, "HTTP/1.", 7) != 0)
+	if (total == 0 && reused && s_http->failed && !stopped(id)) {
+		so_tls_close(s_http);	/* closed as the request went out */
+		reused = 0;
+		goto again;
+	}
+	if (total < 12 || strncmp(s_resp, "HTTP/1.", 7) != 0) {
+		so_tls_close(s_http);
 		return -5;
+	}
 	*status = (int)so_parse_long(s_resp + 9, NULL);
 	so_log("yg: answer %d (%d bytes)", *status, total);
 	split = strstr(s_resp, "\r\n\r\n");
-	if (!split)
+	if (!split) {
+		so_tls_close(s_http);
 		return -5;
+	}
 	*split = '\0';
+	if (whole && !(header_value(s_resp, "connection", value, sizeof(value)) == 0 && (value[0] == 'c' || value[0] == 'C'))) {
+		s_keep = 1;
+		s_keep_tls = tls;
+		s_keep_port = port;
+		s_keep_at = so_time_ms();
+		strlcpy(s_keep_host, host, sizeof(s_keep_host));
+	} else {
+		so_tls_close(s_http);
+	}
 	n = total - (int)(split + 4 - s_resp);
 	if (header_value(s_resp, "transfer-encoding", value, sizeof(value)) == 0 && strstr(value, "chunked")) {
 		memmove(s_resp, split + 4, (size_t)n);
@@ -294,7 +417,7 @@ static int http(u32 id, const char *method, const char *url, const char *type, c
 	int *status)
 {
 	int n = http_once(id, method, url, type, body, bearer, status);
-	for (int again = 0; again < 2 && *status == 0 && !stopped(id); again++) {
+	for (int again = 0; again < (s_quiet ? 0 : 2) && *status == 0 && !stopped(id); again++) {
 		so_log("yg: no answer; trying again");
 		so_sleep_us(1000000);
 		n = http_once(id, method, url, type, body, bearer, status);
@@ -564,6 +687,8 @@ static int sign_in(u32 id, int fresh)
 			return -1;
 		}
 	}
+	if (s_quiet)
+		return -1;	/* a ticket's renewal: no code on the TV in the middle of a search */
 	return device_signin(id);
 }
 
@@ -685,14 +810,15 @@ static int find_build(u32 id)
 
 /* ---- the ticket --------------------------------------------------------- */
 
-static int get_ticket(u32 id)
+/* room, direct: "" for none (this search's own, or the room it is renewed for) */
+static int get_ticket(u32 id, const char *room, const char *direct)
 {
 	static char body[1024];
 	char u[160], code[32];
 	int attempt, status = 0, n = -1;
 	SoJson doc;
 	if (so_yg_ticket_body(body, sizeof(body), s_p.slug, s_build, s_p.player_id, s_name, s_stand_in ? s_copy_version : s_p.version,
-			s_compat, s_p.room, s_p.direct, s_p.ranked, s_stand_in, s_p.guest) < 0) {
+			s_compat, room, direct, s_p.ranked, s_stand_in, s_p.guest) < 0) {
 		fail(id, "Could not build the YouGame ticket");
 		return -1;
 	}
@@ -718,7 +844,7 @@ static int get_ticket(u32 id)
 				return -1;
 			continue;
 		}
-		if (status == 503 && attempt < 2) {
+		if (status == 503 && attempt < 2 && !s_quiet) {
 			nap(id, 1000 * (u32)(attempt + 1));
 			continue;
 		}
@@ -762,7 +888,7 @@ static int ws_open_on(SoTls *tls, SoWs *ws, const char *base, const char *path)
 		strlcpy(wsurl, base, sizeof(wsurl));
 	if (split_url(wsurl, host, sizeof(host), &port, &secure, ignored, sizeof(ignored)) < 0 || so_resolve(host, &addr) < 0)
 		return -1;
-	if (so_tls_open(tls, host, addr, port, secure, HANDSHAKE_MS) < 0) {
+	if (tls_open(tls, host, addr, port, secure) < 0) {
 		so_log("yg: connecting to the rooms server failed (%s)", so_tls_error_text(tls));
 		return -1;
 	}
@@ -799,23 +925,94 @@ static void ws_end(void)
 	so_tls_close(s_wstls);
 }
 
+/* (1.2.86) A ticket near its 5 minutes, before the queue or the room is opened with it: another one, the search's state
+ * and error kept (get_ticket ends the session's on a refusal). 0 when s_ticket is fresh. */
+static int renew_ticket(u32 id, const char *room)
+{
+	char url_was[sizeof(s_ticket_url)], ticket_was[sizeof(s_ticket)], code[sizeof(s_room)], direct[sizeof(s_p.direct)] = "";
+	SoYgwsState was = SO_YGWS_IDLE;
+	u32 at_was = s_ticket_at;
+	int res, ours;
+	if (so_time_ms() - s_ticket_at <= TICKET_RENEW_MS)
+		return 0;
+	so_mutex_lock(&s_lock);
+	ours = !stopped(id);
+	if (ours) {
+		was = s_state;
+		if (!room)
+			strlcpy(direct, s_p.direct, sizeof(direct));
+	}
+	so_mutex_unlock(&s_lock);
+	if (!ours)
+		return -1;
+	so_log("yg: the search's ticket is %u s old: another", (unsigned)((so_time_ms() - s_ticket_at) / 1000));
+	strlcpy(url_was, s_ticket_url, sizeof(url_was));
+	strlcpy(ticket_was, s_ticket, sizeof(ticket_was));
+	strlcpy(code, s_room, sizeof(code));
+	s_quiet = 1;
+	res = get_ticket(id, room ? room : "", direct);	/* (a room: for it by its code, never a new search) */
+	s_quiet = 0;
+	set_state(id, was);	/* (a refreshed sign-in moves it) */
+	if (res < 0) {
+		strlcpy(s_ticket_url, url_was, sizeof(s_ticket_url));
+		strlcpy(s_ticket, ticket_was, sizeof(s_ticket));
+		s_ticket_at = at_was;
+	}
+	strlcpy(s_room, code, sizeof(s_room));
+	return res;
+}
+
+static int queue_open(u32 id)
+{
+	static char path[1800];
+	char enc[1600];
+	so_yg_form_escape(s_ticket, enc, sizeof(enc));
+	so_snprintf(path, sizeof(path), "/match?ticket=%s&accept=1", enc);
+	return ws_connect(id, s_ticket_url, path);
+}
+
+/* The queue's socket dropped: open it again, as Melee Unlocked does (the player pressed search once). */
+static int queue_reopen(u32 id)
+{
+	u32 start = so_time_ms();
+	so_log("yg: the queue's connection dropped; opening it again");
+	while (!stopped(id) && so_time_ms() - start < QUEUE_REOPEN_MS) {
+		(void)renew_ticket(id, NULL);
+		if (!stopped(id) && queue_open(id) == 0) {
+			so_log("yg: back in the queue");
+			return 0;
+		}
+		nap(id, 1000);
+	}
+	return -1;
+}
+
 /* The queue: accept each proposal; a go (or matched) names the room. */
 static int queue(u32 id)
 {
-	static char path[1800];
-	char enc[1600], ticket2[sizeof(s_ticket)];
-	u32 ping_at;
-	so_yg_form_escape(s_ticket, enc, sizeof(enc));
-	so_snprintf(path, sizeof(path), "/match?ticket=%s&accept=1", enc);
-	if (ws_connect(id, s_ticket_url, path) < 0) {
+	char ticket2[sizeof(s_ticket)], paused[96] = "";
+	u32 ping_at, heard_at;
+	int quick = 0, answers = 0;	/* answers: this service answers pings, so its silence means a dead socket */
+	u32 opened_at;
+	long waiting = -1;
+	http_drop();
+	if (queue_open(id) < 0) {
 		fail(id, "Could not reach the YouGame queue");
 		return -1;
 	}
 	set_state(id, SO_YGWS_QUEUED);
 	so_log("yg: in the queue");
-	ping_at = so_time_ms();
+	ping_at = heard_at = opened_at = so_time_ms();
 	while (!stopped(id)) {
 		int res = so_ws_poll(s_ws, POLL_MS);
+		if (res == SO_WS_MESSAGE || res == SO_WS_FRAME) {
+			heard_at = so_time_ms();
+			if (s_ws->pongs)
+				answers = 1;
+		} else if (res != SO_WS_CLOSED && answers && so_time_ms() - heard_at >= QUEUE_SILENT_MS) {
+			so_log("yg: the queue has been silent for %u s", (unsigned)((so_time_ms() - heard_at) / 1000));
+			res = SO_WS_CLOSED;
+		}
 		if (res == SO_WS_MESSAGE) {
 			SoJson doc;
 			char t[24], prop[40], msg[160];
@@ -824,7 +1021,18 @@ static int queue(u32 id)
 			so_json_get_string(&doc, "t", t, sizeof(t), "");
 			if (!t[0])
 				so_json_get_string(&doc, "type", t, sizeof(t), "");
-			if (strcmp(t, "proposal") == 0) {
+			if (strcmp(t, "pong") == 0) {
+				answers = 1;
+			} else if (strcmp(t, "searching") == 0) {
+				/* who else waits, and the service's own line for a search nobody can meet (paused) */
+				long w = so_json_get_long(&doc, "waiting", -1);
+				char why[sizeof(paused)];
+				so_json_get_string(&doc, "paused", why, sizeof(why), "");
+				if (w != waiting || strcmp(why, paused) != 0)
+					so_log("yg: searching, %ld waiting%s%s", w, why[0] ? ": " : "", why);
+				waiting = w;
+				strlcpy(paused, why, sizeof(paused));
+			} else if (strcmp(t, "proposal") == 0) {
 				so_json_get_string(&doc, "id", prop, sizeof(prop), "");
 				so_snprintf(msg, sizeof(msg), "{\"type\":\"accept\",\"proposal\":\"%s\"}", prop);
 				if (strlen(prop) == 32)
@@ -842,20 +1050,43 @@ static int queue(u32 id)
 					return -1;
 				}
 				so_log("yg: opponent found");
-				return 0;
-			} else if (strcmp(t, "search-error") == 0) {
-				so_json_get_string(&doc, "message", msg, sizeof(msg), "YouGame stopped the search");
+				/* after a long search the room would refuse the old ticket */
+				(void)renew_ticket(id, s_room);
+				http_drop();
+				return stopped(id) ? -1 : 0;
+			} else if (strcmp(t, "search-error") == 0 || strcmp(t, "error") == 0) {
+				so_json_get_string(&doc, t[0] == 's' ? "message" : "error", msg, sizeof(msg), "YouGame stopped the search");
 				ws_end();
 				fail(id, msg);
 				return -1;
 			}
 		} else if (res == SO_WS_CLOSED) {
+			u32 code = s_ws->close_code;
 			so_tls_close(s_wstls);
-			fail(id, "Lost the connection to the YouGame queue");
-			return -1;
+			/* a close that says the search itself is over (yougame_link.cpp): another search of this
+			 * account took over, or a refusal. Any other: the queue again. */
+			if (code == 4000) {
+				fail(id, "This account started a search somewhere else, so this one stopped");
+				return -1;
+			}
+			/* (one that opens and closes again at once is not a drop: later each time, then no more) */
+			quick = so_time_ms() - opened_at < QUEUE_QUICK_MS ? quick + 1 : 0;
+			if (quick)
+				nap(id, 1000 * (u32)quick);
+			if (code == 4003 || code == 4403 || code == 1008 || quick >= QUEUE_QUICK_MAX || queue_reopen(id) < 0) {
+				http_drop();
+				if (stopped(id))
+					return -1;
+				fail(id, "Lost the connection to the YouGame queue");
+				return -1;
+			}
+			http_drop();
+			ping_at = heard_at = opened_at = so_time_ms();
+			continue;
 		}
 		if (so_time_ms() - ping_at >= QUEUE_PING_MS) {
 			ws_ping();
+			so_ws_send_ping(s_ws);	/* (every WebSocket server answers this one) */
 			ping_at = so_time_ms();
 		}
 	}
@@ -952,6 +1183,8 @@ static void publish_peer(u32 id, const SoYgwsPeer *p)
 	so_mutex_unlock(&s_lock);
 }
 
+static int renew_ticket(u32 id, const char *room);
+
 /* The room socket dropped: open it again for up to 15 s, as Melee Unlocked
  * does (yougame_link.cpp), with a fresh ticket once this one is 4 minutes
  * old (renewals at most every 1.5 s). Returns 1 when it is open again. */
@@ -964,26 +1197,9 @@ static int reopen_room(u32 id, char *path, int path_size)
 	while (!stopped(id) && (s32)(so_time_ms() - until) < 0) {
 		nap(id, 250);
 		if (so_time_ms() - s_ticket_at > 240000 && (!renewed || so_time_ms() - renewed >= 1500)) {
-			char url_was[sizeof(s_ticket_url)], room_was[sizeof(s_p.room)], direct_was[sizeof(s_p.direct)];
-			SoYgwsState was = s_state;
 			renewed = so_time_ms();
-			strlcpy(url_was, s_ticket_url, sizeof(url_was));
-			/* a ticket for this room by its code, never a new search */
-			strlcpy(room_was, s_p.room, sizeof(room_was));
-			strlcpy(direct_was, s_p.direct, sizeof(direct_was));
-			strlcpy(s_p.room, code, sizeof(s_p.room));
-			s_p.direct[0] = '\0';
-			if (get_ticket(id) < 0) {
-				/* (get_ticket failed the session: undo, keep trying) */
-				so_mutex_lock(&s_lock);
-				if (s_session == id)
-					s_state = was;
-				so_mutex_unlock(&s_lock);
-				strlcpy(s_ticket_url, url_was, sizeof(s_ticket_url));
-			}
-			strlcpy(s_p.room, room_was, sizeof(s_p.room));
-			strlcpy(s_p.direct, direct_was, sizeof(s_p.direct));
-			strlcpy(s_room, code, sizeof(s_room));
+			(void)renew_ticket(id, code);
+			http_drop();
 		}
 		so_yg_form_escape(s_ticket, enc, sizeof(enc));
 		so_snprintf(path, path_size, "/room/%s?ticket=%s", code, enc);
@@ -1261,7 +1477,7 @@ static int dbl_ticket(u32 id, const char *body, char *turl, int turl_size, char 
 				return -1;
 			continue;
 		}
-		if (status == 503 && attempt < 2) {
+		if (status == 503 && attempt < 2 && !s_quiet) {
 			nap(id, 1000 * (u32)(attempt + 1));
 			continue;
 		}
@@ -1768,6 +1984,7 @@ static void dbl_session(u32 id)
 			color = st.seats[my_seat].color;
 			my_team = st.seats[my_seat].team;
 		}
+		http_drop();
 		dbl_match(id, qurl, mticket, mroom, settings, ch, color, my_team);
 	}
 }
@@ -1805,7 +2022,7 @@ static void run_session(u32 id)
 		dbl_session(id);
 		return;
 	}
-	if (get_ticket(id) < 0 || stopped(id))
+	if (get_ticket(id, s_p.room, s_p.direct) < 0 || stopped(id))
 		return;
 	if (!s_room[0]) {
 		char code[32];
@@ -1815,6 +2032,7 @@ static void run_session(u32 id)
 		else if (queue(id) < 0)
 			return;
 	}
+	http_drop();
 	if (!stopped(id))
 		room(id);
 }
@@ -1831,6 +2049,7 @@ static u32 SessionThread(void *unused)
 		}
 		done = id;
 		run_session(id);
+		http_drop();
 		so_mutex_lock(&s_lock);
 		/* (a finished sign-in stays SIGNED_IN for the launcher to see: set to IDLE
 		 * here at once, the launcher's frame never saw it and its sign-in waited a

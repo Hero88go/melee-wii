@@ -14,6 +14,7 @@
 #include "melee_wii.h"
 #include "ogc_bridge.h"
 #include "gcadapter.h"
+#include "pad_remap.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -274,11 +275,31 @@ void melee_wii_classic_init(void);
 void melee_wii_classic_scan(void);
 int melee_wii_classic_read(int chan, u16* buttons, s8 sticks[4], u8 triggers[2]);
 
+/* ---- Button remapping (1.2.86) ---------------------------------------------
+ * launcher.c sets these from the launcher's Settings before the game: what each button presses, and the port it is for
+ * (0 every port, 1 to 4 one). The same for the game's read and for Early inputs' polls, so both see one press. */
+int melee_wii_remap[REMAP_BUTTONS] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+int melee_wii_remap_port;
+static int s_remap_on;
+
+static void remap_pad(int chan, PADStatus* pad)
+{
+    if (s_remap_on && pad->err == PAD_ERR_NONE && (melee_wii_remap_port == 0 || melee_wii_remap_port == chan + 1)) {
+        pad->button = pad_remap(melee_wii_remap, pad->button, &pad->triggerLeft, &pad->triggerRight);
+    }
+}
+
 BOOL PADInit(void)
 {
     PAD_Init();
     melee_wii_classic_init();
     load_script();
+    s_remap_on = pad_remap_on(melee_wii_remap);
+    if (s_remap_on) {
+        const int* m = melee_wii_remap;
+        OSReport("pad: buttons remapped (A B X Y Z L R Up press %d %d %d %d %d %d %d %d), port %d\n", m[0], m[1], m[2], m[3],
+                 m[4], m[5], m[6], m[7], melee_wii_remap_port);
+    }
     return TRUE;
 }
 
@@ -359,12 +380,27 @@ static volatile int s_early_new;
 static int s_early_checked;
 
 /* The adapter's thread, at each of its reports: the same for a controller on it, when the console's own ports have none */
-static void adapter_poll(const u8 pad[8])
+static void adapter_poll(const u8 raw[8])
 {
+    PADStatus mapped;
+    const u8* pad = raw;
     for (int chan = 0; chan < PAD_MAX_CONTROLLERS; chan++) {
         if (s_early[chan].err == PAD_ERR_NONE && s_early_r != 0) {
             return;
         }
+    }
+    if (s_remap_on) {
+        int chan = 0;
+        u16 b;
+        s8 st[4];
+        u8 tr[2];
+        while (chan < 3 && !melee_wii_gca_read(chan, &b, st, tr)) { /* the port it is in */
+            chan++;
+        }
+        memset(&mapped, 0, sizeof(mapped));
+        memcpy(&mapped, raw, 8); /* (buttons, sticks, triggers: PADStatus's first eight bytes) */
+        remap_pad(chan, &mapped);
+        pad = (const u8*) &mapped;
     }
     if (so_suggest_poll_pad != NULL) {
         so_suggest_poll_pad(pad);
@@ -380,11 +416,14 @@ static void early_poll(uint32_t irq, void* ctx)
     if (so_suggest_poll_pad != NULL && s_steps != 0) {
         PADStatus scripted = s_early[0]; /* tests: the script plays controller 1 */
         apply_step(&scripted);
+        remap_pad(0, &scripted);
         so_suggest_poll_pad((const unsigned char*) &scripted);
     } else if (so_suggest_poll_pad != NULL) {
         for (int chan = 0; chan < PAD_MAX_CONTROLLERS; chan++) {
             if (s_early[chan].err == PAD_ERR_NONE) { /* the first connected controller: the local player's */
-                so_suggest_poll_pad((const unsigned char*) &s_early[chan]);
+                PADStatus mapped = s_early[chan]; /* (s_early stays as read: the game's read remaps its own copy) */
+                remap_pad(chan, &mapped);
+                so_suggest_poll_pad((const unsigned char*) &mapped);
                 break;
             }
         }
@@ -434,6 +473,9 @@ u32 PADRead(PADStatus* status)
     r |= classic_ports(status);
     if (s_steps != 0) {
         play_script(status);
+    }
+    for (int chan = 0; s_remap_on && chan < PAD_MAX_CONTROLLERS; chan++) {
+        remap_pad(chan, &status[chan]);
     }
 #ifdef MELEE_ORIG_CODE
     melee_wii_hud_pads(status);

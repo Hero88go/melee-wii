@@ -72,6 +72,9 @@ extern volatile u32 so_timer_failures;
 /* Starts a kernel thread and returns once it is running. `stack_top` and
  * `stack_size` come from kernel.ld. Returns the IOS thread id, or < 0. */
 s32 so_thread_start(u32 (*entry)(void *), void *arg, void *stack_top, u32 stack_size, u32 priority);
+/* (1.2.86) For a thread of so_thread_start's, around a TLS handshake: 1 puts it below the game (a handshake is most of
+ * a second of this CPU, and above the game it froze the character select), 0 back at its own priority. */
+void so_thread_below_game(int on);
 
 /* ---- logging ------------------------------------------------------------- */
 

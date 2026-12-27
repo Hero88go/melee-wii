@@ -1031,6 +1031,8 @@ static const char* const LAG[] = { "Off", "PD", "PD + half VB" };
 static const char* const MODS[] = { "Off", "Stealth", "Tournament", "Friendlies" };
 static const char* const STAGES[] = { "Off", "Pok\xC3\xA9mon Stadium", "All" };
 static const char* const GAMEPLAY[] = { "Off", "Ledge grab limit", "Wobbling limit", "Both" };
+static const char* const BUTTONS[REMAP_VALUES] = { "A", "B", "X", "Y", "Z", "L", "R", "D-pad Up", "Nothing" };
+static const char* const REMAP_PORT[] = { "All", "Port 1", "Port 2", "Port 3", "Port 4" };
 static const char* const SCREEN[] = { "4:3", "Widescreen 16:9", "16:9, 4:3 inside", "Auto" };
 
 static void settings_rows(LauncherSettings* s)
@@ -1063,6 +1065,24 @@ static void settings_rows(LauncherSettings* s)
           "The character select's Up Up Down Down Left Right Left Right, B A code." },
         /* (no row for config.ini's delay_adjust=1, the delay following the ping during a
          * game too: slippi/so_exi.c has it, off and untested; a line in config.ini turns it on) */
+        { "Buttons", "Z presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_Z],
+          "What Z does in the game. For Z jump pick X or Y, and set that button to Z to swap them." },
+        { NULL, "X presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_X],
+          "What X does in the game." },
+        { NULL, "Y presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_Y],
+          "What Y does in the game." },
+        { NULL, "L presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_L],
+          "What L does in the game. L or R set to another button no longer light shields." },
+        { NULL, "R presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_R],
+          "What R does in the game. L or R set to another button no longer light shields." },
+        { NULL, "A presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_A],
+          "What A does in the game, its menus too." },
+        { NULL, "B presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_B],
+          "What B does in the game, its menus too." },
+        { NULL, "D-pad Up presses", BUTTONS, REMAP_VALUES, &s->remap[REMAP_UP],
+          "What D-pad Up (taunt) does in the game." },
+        { NULL, "Buttons are for", REMAP_PORT, 5, &s->remap_port,
+          "The controllers that use the buttons above." },
         { "Melee (offline)", "Controller fix", FIX, 3, &s->controller_fix,
           "UCF 0.84 for offline play. Online always has it." },
         { NULL, "Lag reduction", LAG, 3, &s->lag_reduction,

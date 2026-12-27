@@ -204,6 +204,10 @@ u8 melee_wii_pad_queue_loop(void)
         so_exi_loop_turn(); /* (1.2.83) before the count: a retrace that waited fills the queue now */
     }
     u8 count = lb_80019894();
+    void so_frame_loop_waits(void) __attribute__((weak));
+    if (count == 0 && so_frame_loop_waits != NULL) {
+        so_frame_loop_waits(); /* (1.2.86) a search's TLS handshake runs in the time left over */
+    }
     if (so_rollback_idle != NULL) {
         so_rollback_idle(count == 0); /* (fix104) the next savestate's checks, while there is nothing to play */
     }

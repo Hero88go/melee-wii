@@ -6,8 +6,10 @@
 
 #include <stddef.h>
 
+#include "pad_remap.h"
+
 #ifndef MELEE_WII_VERSION /* (the host tests set their own) */
-#define MELEE_WII_VERSION "1.2.85"
+#define MELEE_WII_VERSION "1.2.86"
 #endif
 /* Where the launcher looks for newer releases (launcher/update.c): the YouGame build's page, a
  * file shaped as GitHub's latest-release answer (tag_name, assets: name, browser_download_url,
@@ -55,6 +57,8 @@ typedef struct LauncherSettings {
     int taunt_emoji;  /* an emoji over a fighter that taunts, online (hud.c), on */
     int css_code;     /* the character select's Bailey / Walter code (hud.c), off */
     int channel;      /* (1.2.73) the Wii Menu channel installed or updated at the launcher's start (launcher/channel.c), on */
+    int remap[REMAP_BUTTONS]; /* (1.2.86) what each button presses (pad_remap.h), its own by default */
+    int remap_port;           /* 0 every controller, 1 to 4 that port's */
 } LauncherSettings;
 
 void launcher_mod_start(const LauncherSettings* s, void (*progress)(const char* name, int done, int total));

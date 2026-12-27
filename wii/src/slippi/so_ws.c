@@ -88,6 +88,8 @@ int so_ws_open(SoWs *ws, SoTls *tls, const char *host, const char *path, u32 tim
 	ws->msg_len = 0;
 	ws->msg_open = 0;
 	ws->closed = 0;
+	ws->close_code = 0;
+	ws->pongs = 0;
 	so_entropy_bytes(key_raw, sizeof(key_raw));
 	so_base64(key_raw, sizeof(key_raw), key);
 	len = so_snprintf(request, (int)request_size,
@@ -192,6 +194,11 @@ int so_ws_send_text(SoWs *ws, const char *text, u32 len)
 	return send_frame(ws, OP_TEXT, text, len);
 }
 
+void so_ws_send_ping(SoWs *ws)
+{
+	send_frame(ws, OP_PING, NULL, 0);
+}
+
 void so_ws_send_close(SoWs *ws)
 {
 	static const u8 normal[2] = { 0x03, 0xE8 };	/* 1000 */
@@ -264,7 +271,12 @@ static int take_frame(SoWs *ws)
 	case OP_PING:
 		send_frame(ws, OP_PONG, b + hlen, plen);
 		break;
+	case OP_PONG:
+		ws->pongs++;
+		break;
 	case OP_CLOSE:
+		if (plen >= 2)
+			ws->close_code = ((u32)b[hlen] << 8) | b[hlen + 1];
 		if (!ws->closed)
 			so_ws_send_close(ws);
 		result = SO_WS_CLOSED;

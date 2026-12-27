@@ -18,6 +18,11 @@ static const struct {
     K(stages),   K(gameplay), K(screen),         K(safety), K(cheats),
     K(replays),  K(console),  K(xx_menu),       K(diagnostics),
     K(offline_record), K(lag_reduction), K(provider), K(early_inputs), K(fast_poll), { "net_overlay2", offsetof(LauncherSettings, net_overlay) }, K(auto_update), K(dev_tag), K(taunt_emoji), K(css_code), K(game_from), K(channel),
+    { "button_a", offsetof(LauncherSettings, remap[REMAP_A]) }, { "button_b", offsetof(LauncherSettings, remap[REMAP_B]) },
+    { "button_x", offsetof(LauncherSettings, remap[REMAP_X]) }, { "button_y", offsetof(LauncherSettings, remap[REMAP_Y]) },
+    { "button_z", offsetof(LauncherSettings, remap[REMAP_Z]) }, { "button_l", offsetof(LauncherSettings, remap[REMAP_L]) },
+    { "button_r", offsetof(LauncherSettings, remap[REMAP_R]) }, { "button_up", offsetof(LauncherSettings, remap[REMAP_UP]) },
+    K(remap_port),
 #undef K
 };
 
@@ -31,6 +36,9 @@ void launcher_settings_default(LauncherSettings* s)
     s->auto_update = 1;
     s->channel = 1;
     s->taunt_emoji = 1;
+    for (int i = 0; i < REMAP_BUTTONS; i++) {
+        s->remap[i] = i;
+    }
 }
 
 static int clamp(int v, int lo, int hi)
@@ -91,6 +99,12 @@ int launcher_settings_load(LauncherSettings* s, const char* path)
     s->diagnostics = s->diagnostics != 0;
     s->provider = s->provider == 1;
     s->game_from = s->game_from == 1;
+    s->remap_port = clamp(s->remap_port, 0, 4);
+    for (int i = 0; i < REMAP_BUTTONS; i++) {
+        if (s->remap[i] < 0 || s->remap[i] >= REMAP_VALUES) {
+            s->remap[i] = i;
+        }
+    }
     return 0;
 }
 

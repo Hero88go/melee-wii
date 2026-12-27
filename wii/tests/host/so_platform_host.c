@@ -51,6 +51,10 @@ int so_mutex_init(SoMutex *m)
 }
 void so_mutex_lock(SoMutex *m) { pthread_mutex_lock(&s_mutexes[m->queue]); }
 void so_mutex_unlock(SoMutex *m) { pthread_mutex_unlock(&s_mutexes[m->queue]); }
+int so_in_interrupt(void) { return 0; }
+void so_thread_below_game(int on) { (void)on; }
+void so_vi_irq_hold(void) {}
+void so_vi_irq_release(void) {}
 
 typedef struct { u32 (*entry)(void *); void *arg; } Start;
 static void *thread_main(void *p)

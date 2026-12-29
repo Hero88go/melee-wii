@@ -78,6 +78,22 @@ int main(int argc, char **argv)
 				so_yg_start(&cfg, &search, &servers, port);
 				continue;
 			}
+			if (getenv("YG_PASS") && strstr(so_yg_error(), "has a password")) {
+				/* the player searches again and types the password (capitals, as the Wii's code entry) */
+				const char *w = getenv("YG_PASS");
+				int k = 0;
+				printf("[%u] ASKED: %s\n", port, so_yg_error());
+				for (; *w && k + 1 < (int)sizeof(search.connect_code); w++) {
+					u16 z = (u16)(*w >= 'A' ? 0x8260 + (*w - 'A') : 0x824F + (*w - '0'));
+					search.connect_code[k++] = (u8)(z >> 8);
+					search.connect_code[k++] = (u8)z;
+				}
+				search.connect_code_len = (u8)k;
+				unsetenv("YG_PASS");
+				so_yg_stop();
+				so_yg_start(&cfg, &search, &servers, port);
+				continue;
+			}
 			printf("[%u] ERROR: %s\n", port, so_yg_error());
 			return 1;
 		}

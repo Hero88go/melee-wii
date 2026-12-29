@@ -22,6 +22,7 @@ typedef struct {
 	u32 close_code;	/* the other side's close frame's (0: none came) */
 	u32 pongs;	/* answers to so_ws_send_ping so far */
 	int closed;
+	char refused[32];	/* the upgrade was refused: the answer's "code" ("locked", "lobby_mismatch"...), "" none */
 } SoWs;
 
 /* Sends the upgrade for ws(s)://host/path over an open stream and checks
@@ -42,6 +43,11 @@ enum {
 };
 /* Waits up to `timeout_ms` for the next frame. */
 int so_ws_poll(SoWs *ws, u32 timeout_ms);
+/* The first whole text message that holds `mark`, of any length, given to `fn` in pieces as they come (the shared
+ * world's welcome is far past SO_WS_MESSAGE_MAX). Right after so_ws_open; the socket is only good for closing then.
+ * 1 when it came whole, else 0. `stop` (may be NULL) ends it early. */
+int so_ws_stream(SoWs *ws, const char *mark, void (*fn)(void *ctx, const char *data, u32 n), void *ctx, int (*stop)(void *), void *stop_ctx,
+	u32 timeout_ms);
 
 /* base64 of `len` bytes into `out` (NUL-terminated; room 4*ceil(len/3)+1) */
 void so_base64(const u8 *in, u32 len, char *out);

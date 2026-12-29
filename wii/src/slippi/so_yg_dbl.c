@@ -105,7 +105,7 @@ static void mode_json(SoJsonWriter *w, int which)
 	default:	/* meleevs */
 		so_jw_key(w, "cpus"); so_jw_bool(w, 1);
 		so_jw_key(w, "id"); so_jw_string(w, "meleevs");
-		so_jw_key(w, "max"); so_jw_long(w, 4);
+		so_jw_key(w, "max"); so_jw_long(w, 6);	/* (Melee Unlocked since 12-14) */
 		so_jw_key(w, "min"); so_jw_long(w, 4);
 		so_jw_key(w, "ranked"); so_jw_bool(w, 0);
 		so_jw_key(w, "teams"); so_jw_bool(w, 1);
@@ -147,7 +147,7 @@ static void ticket_common_a(SoJsonWriter *w, const SoYgdTicket *t)
 	so_jw_bool(w, t->guest);
 }
 
-int so_ygd_hold_body(char *out, int size, const SoYgdTicket *t, const char *room)
+static int hold_body(char *out, int size, const SoYgdTicket *t, const char *room, const char *mode)
 {
 	SoJsonWriter w;
 	so_jw_init(&w, out, size);
@@ -174,7 +174,7 @@ int so_ygd_hold_body(char *out, int size, const SoYgdTicket *t, const char *room
 	so_jw_key(&w, "minPlayers"); so_jw_long(&w, 2);
 	so_jw_key(&w, "version"); so_jw_long(&w, 1);
 	so_jw_object_end(&w);
-	so_jw_key(&w, "mode"); so_jw_string(&w, "doubles");
+	so_jw_key(&w, "mode"); so_jw_string(&w, mode);
 	so_jw_key(&w, "name"); so_jw_string(&w, t->name && t->name[0] ? t->name : "Player");
 	so_jw_key(&w, "native_build"); so_jw_string(&w, t->build);
 	so_jw_key(&w, "player_id"); so_jw_string(&w, t->player_id);
@@ -184,6 +184,16 @@ int so_ygd_hold_body(char *out, int size, const SoYgdTicket *t, const char *room
 	so_jw_key(&w, "slug"); so_jw_string(&w, t->slug);
 	so_jw_object_end(&w);
 	return so_jw_finish(&w);
+}
+
+int so_ygd_hold_body(char *out, int size, const SoYgdTicket *t, const char *room)
+{
+	return hold_body(out, size, t, room, "doubles");
+}
+
+int so_ygf_ticket_body(char *out, int size, const SoYgdTicket *t, const char *room)
+{
+	return hold_body(out, size, t, room, "ffa");
 }
 
 int so_ygd_search_body(char *out, int size, const SoYgdTicket *t, const char *room)
@@ -387,6 +397,26 @@ static int rules_doubles(const SoJson *r)
 	return teams && ff && !pause && strcmp(mode, "stock") == 0 && stocks == 4 && minutes == 8;
 }
 
+typedef struct {
+	int teams, ff, pause, time;
+	long stocks, minutes;
+	int squad;
+} RoomRules;
+
+/* read_rules: 1 when usable */
+static int read_rules(const SoJson *r, RoomRules *o)
+{
+	char mode[8];
+	memset(o, 0, sizeof(*o));
+	if (so_json_type(r) != SO_JSON_OBJECT || !bool_at(r, "teams", &o->teams) || !bool_at(r, "friendlyFire", &o->ff) ||
+	    !bool_at(r, "pause", &o->pause) || !str_at(r, "mode", mode, sizeof(mode)) ||
+	    (strcmp(mode, "stock") != 0 && strcmp(mode, "time") != 0))
+		return 0;
+	o->time = mode[0] == 't';
+	bool_at(r, "squad", &o->squad);
+	return int_at(r, "stocks", 1, 99, &o->stocks) && int_at(r, "minutes", o->time ? 1 : 0, 99, &o->minutes);
+}
+
 static int read_pick(const SoJson *v, int *ch, int *color, int *team)
 {
 	long a, b, c = 0;
@@ -476,6 +506,11 @@ int so_ygd_state(const SoJson *frame, SoYgdState *out)
 	if (so_json_get(&m, "rules", &v) < 0 || (x = rules_doubles(&v)) < 0)
 		return -1;
 	out->doubles_rules = (int)x;
+	{
+		RoomRules rr;
+		out->friends_rules = read_rules(&v, &rr) && !rr.teams && !rr.ff && !rr.pause && !rr.time && !rr.squad && rr.stocks == 4 &&
+			rr.minutes == 8;
+	}
 	str_at(&m, "mode", out->mode, sizeof(out->mode));
 	if (so_json_get(&m, "searching", &v) == 0 && so_json_bool(&v, &out->searching) < 0)
 		return -1;
@@ -777,6 +812,14 @@ static int put_string(char *out, int size, int at, const char *s)
 	return put(out, size, at, "\"", 1);
 }
 
+/* a setup frame's own keys (read_setup_object: s.frozen.erase), left out at the top when s_unwrap is set */
+static int s_unwrap;
+static int envelope_key(const char *k)
+{
+	return strcmp(k, "t") == 0 || strcmp(k, "v") == 0 || strcmp(k, "op") == 0 || strcmp(k, "rev") == 0 ||
+	       strcmp(k, "matchId") == 0;
+}
+
 static int canon_at(const SoJson *v, char *out, int size, int at, int depth)
 {
 	int i, n, t = so_json_type(v);
@@ -851,7 +894,8 @@ static int canon_at(const SoJson *v, char *out, int size, int at, int depth)
 			for (j = 0; j < nk; j++)
 				if (strcmp(keys[j], keys[nk]) == 0)
 					return -1;	/* (a repeated key: nlohmann keeps the last; never in these messages) */
-			nk++;
+			if (!(depth == 0 && s_unwrap && envelope_key(keys[nk])))
+				nk++;
 		}
 		/* insertion sort, byte order */
 		for (i = 1; i < nk; i++) {
@@ -933,6 +977,515 @@ static int frozen_digest(const SoYgdAgree *a, SoYgdPlan *out)
 	h = fnv_bytes(FNV_OFFSET, "mu-lobby-inputs-1", 17);
 	out->inputs = fnv_bytes(h, a->match_id, (u32)strlen(a->match_id));
 	return 0;
+}
+
+/* ---- Friends rooms ---- */
+
+static void room_digits(char out[13], u64 h, char kind)
+{
+	static const char digits[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+	int i;
+	out[0] = 'm';
+	out[1] = kind;
+	for (i = 2; i < 12; i++) {
+		out[i] = digits[h % 36];
+		h /= 36;
+	}
+	out[12] = '\0';
+}
+
+static u64 fnv_text(u64 h, const char *s)
+{
+	return fnv(h, s, (u32)strlen(s));
+}
+
+/* the contract's own start value, not FNV's (friends_room_contract: 1469598103934665603) */
+#define ROOM_OFFSET 1469598103934665603ull
+
+int so_ygf_rooms(char out[SO_YGF_ROOMS][13], const char *code, const char *version)
+{
+	static char decl[1024];
+	char print[9];
+	u64 h = fnv_text(ROOM_OFFSET, "mu-friends-home:"), d;
+	int any = 0, i, n = so_ygd_declaration(decl, sizeof(decl));
+	for (; code && *code; code++) {
+		if (*code == ' ')
+			continue;
+		h = fnv_u8(h, (unsigned)(*code >= 'a' && *code <= 'z' ? *code - 32 : (u8)*code));
+		any = 1;
+	}
+	if (!any || n <= 0)
+		return 0;
+	room_digits(out[0], h, 'f');
+	d = fnv(ROOM_OFFSET, decl, (u32)n);
+	for (i = 0; i < 8; i++) {
+		print[i] = "0123456789abcdef"[d & 15];
+		d >>= 4;
+	}
+	print[8] = '\0';
+	for (i = 1; i < SO_YGF_ROOMS; i++) {
+		char suffix[48];
+		so_snprintf(suffix, sizeof(suffix), "%s%s:lp1:%s", i == 1 ? "" : i == 2 ? ":2" : i == 3 ? ":3" : ":v",
+			i == 4 && version ? version : "", print);
+		h = fnv_text(ROOM_OFFSET, "mu-friends-home-keyed:");
+		h = fnv_text(h, out[0]);
+		h = fnv_u8(h, ':');
+		h = fnv_text(h, SO_YGD_KEY);
+		h = fnv_text(h, suffix);
+		room_digits(out[i], h, 'k');
+	}
+	return SO_YGF_ROOMS;
+}
+
+int so_ygf_rules(char *out, int size, long rev)
+{
+	return so_snprintf(out, size,
+		"{\"mode\":\"ffa\",\"op\":\"rules\",\"rev\":%ld,\"rules\":{\"friendlyFire\":false,\"minutes\":8,"
+		"\"mode\":\"stock\",\"pause\":false,\"stocks\":4,\"teams\":false},\"t\":\"yg.mu.lobby\",\"v\":1}", rev);
+}
+
+int so_ygf_open_seat(char *out, int size, int seat, long rev)
+{
+	return so_snprintf(out, size,
+		"{\"kind\":\"open\",\"op\":\"seat\",\"rev\":%ld,\"seat\":%d,\"t\":\"yg.mu.lobby\",\"v\":1}", rev, seat);
+}
+
+int so_ygf_start(char *out, int size, long rev)
+{
+	return so_snprintf(out, size, "{\"op\":\"start\",\"rev\":%ld,\"stage\":\"random\",\"t\":\"yg.mu.lobby\",\"v\":1}", rev);
+}
+
+int so_ygf_leave(char *out, int size)
+{
+	return so_snprintf(out, size, "{\"op\":\"leave\",\"t\":\"yg.mu.lobby\",\"v\":1}");
+}
+
+int so_ygf_unpick(char *out, int size, int seat)
+{
+	return so_snprintf(out, size, "{\"op\":\"unpick\",\"seat\":%d,\"t\":\"yg.mu.lobby\",\"v\":1}", seat);
+}
+
+int so_ygf_world_body(char *out, int size, const SoYgdTicket *t)
+{
+	SoJsonWriter w;
+	so_jw_init(&w, out, size);
+	so_jw_object_begin(&w);
+	ticket_common_a(&w, t);
+	if (t->stand_in) {
+		so_jw_key(&w, "copy_by");
+		so_jw_string(&w, "listing");
+	}
+	if (t->version && t->version[0]) {
+		so_jw_key(&w, "copy_version");
+		so_jw_string(&w, t->version);
+	}
+	so_jw_key(&w, "links"); so_jw_bool(&w, 0);
+	so_jw_key(&w, "mode"); so_jw_string(&w, "world");
+	so_jw_key(&w, "name"); so_jw_string(&w, t->name && t->name[0] ? t->name : "Player");
+	so_jw_key(&w, "native_build"); so_jw_string(&w, t->build);
+	so_jw_key(&w, "player_id"); so_jw_string(&w, t->player_id);
+	so_jw_key(&w, "players"); so_jw_long(&w, 2);
+	so_jw_key(&w, "queue"); so_jw_string(&w, "casual");
+	so_jw_key(&w, "slug"); so_jw_string(&w, t->slug);
+	so_jw_key(&w, "world"); so_jw_string(&w, "player-mains");
+	so_jw_object_end(&w);
+	return so_jw_finish(&w);
+}
+
+void so_ygf_world_init(SoYgfWorld *w, const char *code, const char *home)
+{
+	memset(w, 0, sizeof(*w));
+	strlcpy(w->code, code, sizeof(w->code));
+	strlcpy(w->home, home, sizeof(w->home));
+}
+
+/* friends_room_contract::valid_code */
+static int room_code_ok(const char *s)
+{
+	int n = 0;
+	for (; *s; s++, n++)
+		if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9')))
+			return 0;
+	return n >= 6 && n <= 12;
+}
+
+/* the i-th value of an array that is a string / a whole number */
+static int item_text(const SoJson *a, int i, char *out, int size)
+{
+	SoJson v;
+	out[0] = '\0';
+	return so_json_at(a, i, &v) == 0 && so_json_type(&v) == SO_JSON_STRING && so_json_string(&v, out, size) >= 0;
+}
+
+static long item_time(const SoJson *a, int i)
+{
+	SoJson v;
+	const char *p;
+	long n = 0;
+	if (so_json_at(a, i, &v) < 0 || so_json_type(&v) != SO_JSON_NUMBER)
+		return 0;
+	for (p = v.start; p < v.end && *p >= '0' && *p <= '9'; p++) {
+		if (n > 210000000L)
+			return 0;
+		n = n * 10 + (*p - '0');
+	}
+	return p == v.end ? n : 0;
+}
+
+/* one "kind:user":value of the world, whole in [key, end) */
+static void world_entry(SoYgfWorld *w, int kind, const char *user, u32 user_len, const char *value, const char *end)
+{
+	SoJson v;
+	char room[24], home[24];
+	long at;
+	int i;
+	if (user_len >= sizeof(w->user) || so_json_parse(&v, value, (u32)(end - value)) < 0)
+		return;
+	if (kind == 0) {	/* code:<user> = "ABCD#123" */
+		if (so_json_type(&v) == SO_JSON_STRING && so_json_string(&v, room, sizeof(room)) >= 0) {
+			for (i = 0; room[i]; i++)
+				if (room[i] >= 'a' && room[i] <= 'z')
+					room[i] -= 32;
+			if (strcmp(room, w->code) == 0) {
+				memcpy(w->user, user, user_len);
+				w->user[user_len] = '\0';
+			}
+		}
+		return;
+	}
+	if (so_json_type(&v) != SO_JSON_ARRAY || so_json_count(&v) < 2 || !item_text(&v, 0, room, sizeof(room)) || !room_code_ok(room) ||
+	    !(at = item_time(&v, 1)))
+		return;
+	if (at > w->newest)
+		w->newest = at;
+	if (kind == 1) {	/* lobby:<user> = [room, at, seats, mode, true, ...] */
+		SoJson yes;
+		int on = 0;
+		if (so_json_count(&v) >= 5 && so_json_at(&v, 4, &yes) == 0 && so_json_bool(&yes, &on) == 0 && on && w->npub < 48) {
+			memcpy(w->pub[w->npub].user, user, user_len);
+			w->pub[w->npub].user[user_len] = '\0';
+			strlcpy(w->pub[w->npub].room, room, sizeof(w->pub[0].room));
+			w->pub[w->npub++].at = at;
+		}
+	} else {	/* open:<user> = [room, at, mode, seats, taken, home]; lock:<user> = [room, at, home] */
+		if (!item_text(&v, kind == 2 ? 5 : 2, home, sizeof(home)) || strcmp(home, w->home) != 0)
+			return;
+		strlcpy(kind == 2 ? w->open_room : w->lock_room, room, 13);
+		if (kind == 2)
+			w->open_at = at;
+		else
+			w->lock_at = at;
+	}
+}
+
+void so_ygf_world_feed(void *ctx, const char *data, u32 n)
+{
+	static const char *const KINDS[4] = { "\"code:", "\"lobby:", "\"open:", "\"lock:" };
+	SoYgfWorld *w = (SoYgfWorld *)ctx;
+	while (n) {
+		u32 take = (u32)sizeof(w->buf) - w->len, at = 0;
+		if (take > n)
+			take = n;
+		memcpy(w->buf + w->len, data, take);
+		w->len += take;
+		data += take;
+		n -= take;
+		for (; at < w->len; at++) {
+			const char *p = w->buf + at, *end = w->buf + w->len, *q, *u, *val;
+			int k;
+			if (*p != '"')
+				continue;
+			if (end - p < 7)
+				break;	/* (the rest of a key may still come) */
+			for (k = 0; k < 4; k++)
+				if (memcmp(p, KINDS[k], strlen(KINDS[k])) == 0)
+					break;
+			if (k == 4)
+				continue;
+			u = p + strlen(KINDS[k]);
+			for (q = u; q < end && *q != '"'; q++)
+				;
+			val = q + 1;
+			while (val < end && (*val == ':' || *val == ' '))
+				val++;
+			if (val >= end)
+				break;
+			if (*val == '"') {
+				for (q = val + 1; q < end && *q != '"'; q++)
+					;
+			} else if (*val == '[') {
+				for (q = val + 1; q < end && *q != ']'; q++)
+					;
+			} else {
+				continue;
+			}
+			if (q >= end)
+				break;
+			world_entry(w, k, u, (u32)(strchr(u, '"') - u), val, q + 1);
+			at = (u32)(q - w->buf);
+		}
+		if (at == 0 && w->len == sizeof(w->buf))
+			at = 1;	/* an entry longer than any of ours: past its first quote */
+		if (at > w->len)
+			at = w->len;
+		memmove(w->buf, w->buf + at, w->len - at);
+		w->len -= at;
+	}
+}
+
+int so_ygf_world_room(const SoYgfWorld *w, char room[13], int *locked)
+{
+	int i;
+	/* (the newest mark is the clock: the Wii's own may be years off; open launchers renew theirs each minute) */
+	*locked = 0;
+	if (w->lock_room[0] && w->newest - w->lock_at < 600) {
+		strlcpy(room, w->lock_room, 13);
+		*locked = 1;
+		return 1;
+	}
+	for (i = w->npub - 1; w->user[0] && i >= 0; i--)
+		if (strcmp(w->pub[i].user, w->user) == 0 && w->newest - w->pub[i].at < 180) {
+			strlcpy(room, w->pub[i].room, 13);
+			return 1;
+		}
+	if (w->open_room[0] && w->newest - w->open_at < 150) {
+		strlcpy(room, w->open_room, 13);
+		return 1;
+	}
+	return 0;
+}
+
+void so_ygf_rules_default(SoYgfRules *r)
+{
+	static const u8 mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	memset(r, 0, sizeof(*r));
+	r->have = 1;
+	r->rev = 1;
+	r->x[0] = 0xFF;	/* no items */
+	memcpy(r->x + 1, mask, 8);
+	r->x[9] = 10;	/* 1.0 damage, a single game */
+	r->x[10] = 0;
+}
+
+int so_ygf_rules_x(char *out, int size, const SoYgfRules *r, const char *me)
+{
+	const u8 *x = r->x;
+	return so_snprintf(out, size,
+		"{\"d\":{\"id\":\"%s\",\"kind\":\"mu-rules-x\",\"rev\":%ld,\"v\":2,\"x\":[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]},\"t\":\"msg\"}",
+		me, r->rev, x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10]);
+}
+
+int so_ygf_rules_ack(char *out, int size, const SoYgfRules *r, const char *me)
+{
+	return so_snprintf(out, size, "{\"d\":{\"id\":\"%s\",\"kind\":\"mu-rules-x-ack\",\"rev\":%ld,\"v\":1},\"t\":\"msg\"}", me,
+		r->rev);
+}
+
+static int msg_of(const SoJson *frame, const char *kind, char *from, int from_size, SoJson *d)
+{
+	char t[8], k[24];
+	return str_at(frame, "t", t, sizeof(t)) && strcmp(t, "msg") == 0 && so_json_get(frame, "d", d) == 0 &&
+	       so_json_type(d) == SO_JSON_OBJECT && str_at(d, "kind", k, sizeof(k)) && strcmp(k, kind) == 0 &&
+	       str_at(frame, "from", from, from_size);
+}
+
+int so_ygf_take_rules_x(const SoJson *frame, const char *host_conn, const char *host_id, SoYgfRules *r)
+{
+	char from[64], id[64];
+	SoJson d, x, v;
+	SoYgfRules in;
+	long n;
+	int i;
+	memset(&in, 0, sizeof(in));
+	if (!msg_of(frame, "mu-rules-x", from, sizeof(from), &d) || !host_conn[0] || strcmp(from, host_conn) != 0 ||
+	    !str_at(&d, "id", id, sizeof(id)) || strcmp(id, host_id) != 0 || !int_at(&d, "v", 2, 2, &n) ||
+	    !int_at(&d, "rev", 1, 0x7FFFFFFFL, &in.rev) || so_json_get(&d, "x", &x) < 0 || so_json_type(&x) != SO_JSON_ARRAY ||
+	    so_json_count(&x) != 11)
+		return 0;
+	for (i = 0; i < 11; i++) {
+		if (so_json_at(&x, i, &v) < 0 || !int_in(&v, 0, 255, &n))
+			return 0;
+		in.x[i] = (u8)n;
+	}
+	/* mu_lobby_rules_x_ok */
+	if ((in.x[0] != 0xFF && in.x[0] > 4) || (in.x[9] & 0x3F) < 5 || (in.x[9] & 0x3F) > 20 || (in.x[9] >> 6) > 2 ||
+	    !(in.x[10] <= 7 || ((in.x[10] & 0x40) && !(in.x[10] & 0x80))))
+		return 0;
+	if (so_json_get(&d, "pros", &x) == 0 && so_json_type(&x) == SO_JSON_ARRAY)
+		for (i = 0; i < so_json_count(&x); i++)
+			if (so_json_at(&x, i, &v) == 0 && int_in(&v, 0, 254, &n))
+				in.pros = 1;
+	if (r->have && in.rev < r->rev)
+		return 0;
+	in.have = 1;
+	*r = in;
+	return 1;
+}
+
+int so_ygf_take_ack(const SoJson *frame, long rev, char *from, int from_size, char *id, int id_size)
+{
+	SoJson d;
+	long n;
+	return msg_of(frame, "mu-rules-x-ack", from, from_size, &d) && int_at(&d, "v", 1, 1, &n) && int_at(&d, "rev", rev, rev, &n) &&
+	       str_at(&d, "id", id, id_size);
+}
+
+const char *so_ygf_rules_refused(const SoYgfRules *r)
+{
+	if (r->x[9] >> 6)
+		return "The Wii can't play a best of 3 or 5 room yet. Ask the host to set Set to single games.";
+	if (r->x[10] & 0x07)
+		return "The Wii can't play a room with movement assists. Ask the host to turn them off.";
+	if (r->x[10] & 0x10)
+		return "The Wii can't play a room that turns tap jump off. Ask the host to allow it.";
+	if (r->pros)
+		return "The Wii can't play a room with a Pro AI. Ask the host to remove it.";
+	return NULL;
+}
+
+static int refuse(SoYgdPlan *p, const char *why);
+static char s_frozen[4096];
+
+int so_ygf_setup(const SoJson *frame, const SoYgdAgree *a, const char *me, const char *settings, const SoYgfRules *r,
+	SoYgdPlan *out)
+{
+	SoJson v, seats, s;
+	RoomRules rr;
+	char mode[16], kind[8], digest[72];
+	long n, i, x;
+	int j, at, seen = 0, cpus = 0, two = 0;
+	u64 h;
+	memset(out, 0, sizeof(*out));
+	out->local_port = -1;
+	if (!str_at(frame, "matchId", out->match_id, sizeof(out->match_id)) || !out->match_id[0])
+		return refuse(out, "matchId");
+	if (!u32_at(frame, "seed", &out->seed) || so_json_get(frame, "rules", &v) < 0 || !read_rules(&v, &rr))
+		return refuse(out, "seed or rules");
+	if (!str_at(frame, "mode", mode, sizeof(mode)) || rr.squad ||
+	    (strcmp(mode, "ffa") != 0 && strcmp(mode, "teams") != 0 && strcmp(mode, "singles") != 0))
+		return refuse(out, "mode");
+	if (!int_at(frame, "stage", 2, 32, &x) || x == 21 || x == 26)
+		return refuse(out, "stage");
+	out->stage = (int)x;
+	if (so_json_get(frame, "seats", &seats) < 0 || so_json_type(&seats) != SO_JSON_ARRAY)
+		return refuse(out, "seats");
+	n = so_json_count(&seats);
+	if (n < 2 || n > SO_YGD_PORTS)
+		return refuse(out, n > SO_YGD_PORTS ? "more than 4 players" : "fewer than 2 players");
+	for (i = 0; i < n; i++) {
+		int cpu;
+		if (so_json_at(&seats, (int)i, &s) < 0 || !int_at(&s, "port", i, i, &x) || !int_at(&s, "seat", 0, SO_YGD_SEATS - 1, &x) ||
+		    (seen & (1 << x)) || !str_at(&s, "kind", kind, sizeof(kind)) ||
+		    !str_at(&s, "id", out->port[i].id, sizeof(out->port[i].id)) || !out->port[i].id[0] ||
+		    !read_pick(&s, &out->port[i].ch, &out->port[i].color, &out->port[i].team))
+			return refuse(out, "setup seat");
+		seen |= 1 << x;
+		cpu = strcmp(kind, "cpu") == 0;
+		if (!cpu && strcmp(kind, "human") != 0)
+			return refuse(out, "seat kind");
+		str_at(&s, "name", out->port[i].name, sizeof(out->port[i].name));
+		out->port[i].cpu = cpu;
+		if (cpu) {
+			if (!int_at(&s, "level", 1, 9, &x))
+				return refuse(out, "cpu level");
+			out->port[i].level = (int)x;
+			cpus = 1;
+		} else {
+			if (cpus)
+				return refuse(out, "a human after a cpu");
+			if (int_at(&s, "localIndex", 0, 7, &x) && x != 0)
+				return refuse(out, "a second player on one machine");
+			if (!str_at(&s, "connectionId", out->port[i].conn, sizeof(out->port[i].conn)) || !out->port[i].conn[0])
+				for (j = 0; j < a->nparts; j++)
+					if (a->parts[j].local == 0 && strcmp(a->parts[j].id, out->port[i].id) == 0)
+						strlcpy(out->port[i].conn, a->parts[j].conn, sizeof(out->port[i].conn));
+			if (!out->port[i].conn[0])
+				return refuse(out, "a player not in the room");
+			if (strcmp(out->port[i].id, me) == 0) {
+				out->local_port = (int)i;
+				if (str_at(&s, "settingsDigest", digest, sizeof(digest)) && digest[0] && strcmp(digest, settings) != 0)
+					return refuse(out, "settings digest");
+			}
+			out->humans++;
+			out->machines++;
+		}
+		for (j = 0; j < i; j++)
+			if (strcmp(out->port[j].id, out->port[i].id) == 0)
+				return refuse(out, "id repeated");
+		if (!rr.teams && out->port[i].team != 0)
+			return refuse(out, "team without teams");
+		if (out->port[i].team != out->port[0].team)
+			two = 1;
+	}
+	if (out->machines < 2)
+		return refuse(out, "only CPUs");
+	if (out->local_port < 0)
+		return refuse(out, "this player is not in the setup");
+	out->ports = (int)n;
+	if (rr.teams && !two) {
+		/* lobby::plan: everyone on one team, dealt from the seed */
+		int order[SO_YGD_PORTS], t;
+		u32 q = out->seed * 2654435761u + 0x9E3779B9u;
+		for (i = 0; i < n; i++)
+			order[i] = (int)i;
+		for (i = n - 1; i > 0; i--) {
+			q = q * 1664525u + 1013904223u;
+			j = (int)((q >> 8) % (u32)(i + 1));
+			t = order[i];
+			order[i] = order[j];
+			order[j] = t;
+		}
+		for (i = 0; i < n; i++)
+			out->port[order[i]].team = (int)(i % 2);
+	}
+	out->friends = 1;
+	out->teams = rr.teams;
+	out->friendly_fire = rr.ff;
+	out->time = rr.time;
+	out->stocks = (int)rr.stocks;
+	out->minutes = (int)rr.minutes;
+	out->pause = rr.pause;
+	memcpy(out->rules_x, r->x, sizeof(out->rules_x));
+	out->controls = (r->x[10] & 0x40) != 0;
+	/* setup_digest */
+	s_unwrap = 1;
+	at = canon_at(frame, s_frozen, sizeof(s_frozen), 0, 0);
+	s_unwrap = 0;
+	if (at < 0)
+		return refuse(out, "setup too long to hash");
+	h = fnv_bytes(FNV_OFFSET, "mu-lobby-setup-1", 16);
+	h = fnv_bytes(h, s_frozen, (u32)at);
+	h = fnv_u8(h, (unsigned)out->ports);
+	h = fnv_bytes(h, "mu-rules-x-v2", 13);
+	h = fnv_u32(h, 0);
+	h = fnv_u32(h, (u32)r->rev);
+	out->digest = fnv_bytes(h, r->x, 11);
+	h = fnv_bytes(FNV_OFFSET, "mu-lobby-inputs-1", 17);
+	h = fnv_bytes(h, out->match_id, (u32)strlen(out->match_id));
+	if (out->controls) {
+		/* controls::fold_inputs, wire version 3, every option at its default */
+		h = fnv_u32(h, 0);
+		h = fnv_bytes(h, "mu-room-controls", 16);
+		h = fnv_u32(h, 3);
+		h = fnv_u32(h, 0);
+		h = fnv_u32(h, 0);
+	}
+	out->inputs = h;
+	out->ok = 1;
+	return 0;
+}
+
+int so_ygf_finish(char *out, int size, const SoYgdPlan *p, int winner)
+{
+	int n;
+	if (!p->ok || !p->friends || p->ports != 2 || !s_frozen[0])
+		return -1;
+	if (winner == 0 || winner == 1)
+		n = so_snprintf(out, size, "{\"matchId\":\"%s\",\"ranking\":[\"%s\",\"%s\"],\"setup\":%s,\"t\":\"finish\"}", p->match_id,
+			p->port[winner].id, p->port[1 - winner].id, s_frozen);
+	else
+		n = so_snprintf(out, size, "{\"matchId\":\"%s\",\"setup\":%s,\"t\":\"finish\",\"void\":true}", p->match_id, s_frozen);
+	return n > 0 && n < size ? n : -1;
 }
 
 u64 so_ygd_setup_hash(const SoYgdPlan *p, const u8 *in)
@@ -1154,7 +1707,8 @@ void so_ygd_apply(const SoYgdPlan *p, u8 *block, const u8 color[2])
 {
 	u8 kinds[4] = { 3, 3, 3, 3 };
 	int i, j;
-	const u32 t = 8 * 60;
+	const int teams = !p->friends || p->teams;
+	const u32 t = p->friends ? (u32)p->minutes * 60 : 8 * 60;
 	if (!p->ok)
 		return;
 	for (i = 0; i < 4 && i < p->ports; i++) {
@@ -1163,10 +1717,10 @@ void so_ygd_apply(const SoYgdPlan *p, u8 *block, const u8 color[2])
 		int c = p->port[i].color;
 		kinds[i] = p->port[i].cpu ? 1 : 0;
 		r[0x0] = (u8)p->port[i].ch;
-		r[0x2] = 4;
+		r[0x2] = p->friends ? (u8)(p->time ? 4 : p->stocks) : 4;
 		r[0x3] = !n || c < 0 ? 0 : (unsigned)c < n ? (u8)c : (u8)(n - 1);
 		r[0x7] = 0;
-		r[0x9] = p->port[i].team == 0 || p->port[i].team == 1 ? color[p->port[i].team] : (u8)p->port[i].team;
+		r[0x9] = !teams ? 0 : p->friends ? (u8)p->port[i].team : p->port[i].team == 0 || p->port[i].team == 1 ? color[p->port[i].team] : (u8)p->port[i].team;
 		r[0xE] = 4;	/* kCpuKindDefault */
 		r[0xF] = p->port[i].cpu ? (u8)p->port[i].level : 1;	/* kCpuLevelIdle */
 		r[0x10] = 0;
@@ -1187,10 +1741,32 @@ void so_ygd_apply(const SoYgdPlan *p, u8 *block, const u8 color[2])
 			const u8 *b = block + 0x60 + j * 0x24;
 			if (b[1] != 0 && b[1] != 1)
 				continue;
-			if ((a[0] == 0x13 ? 0x12 : a[0]) == (b[0] == 0x13 ? 0x12 : b[0]) && a[9] == b[9])
+			if ((a[0] == 0x13 ? 0x12 : a[0]) == (b[0] == 0x13 ? 0x12 : b[0]) && (teams ? a[9] == b[9] : a[3] == b[3]))
 				index++;
 		}
 		block[0x67 + i * 0x24] = index;
+	}
+	if (p->friends) {
+		/* lobby::apply's rules, then the host's items and damage (slippi_online.cpp, lobby_rules) */
+		static const u32 RATIO[16] = { 0x3F000000, 0x3F19999A, 0x3F333333, 0x3F4CCCCD, 0x3F666667, 0x3F800000, 0x3F8CCCCD,
+			0x3F99999A, 0x3FA66667, 0x3FB33333, 0x3FC00000, 0x3FCCCCCD, 0x3FD9999A, 0x3FE66667, 0x3FF33333, 0x40000000 };
+		u32 bits = RATIO[(p->rules_x[9] & 0x3F) - 5];
+		block[0x0] = (u8)((p->time ? 0x12 : 0x32) & (p->time || p->minutes > 0 ? 0xFF : ~0x02));
+		block[0x3] = p->time ? 0xCC : 0x4C;
+		block[0x1] = p->friendly_fire ? (u8)(block[0x1] | 0x01) : (u8)(block[0x1] & ~0x01);
+		block[0x2] = p->pause ? (u8)(block[0x2] & ~0x08) : (u8)(block[0x2] | 0x08);
+		block[0x8] = teams ? 1 : 0;
+		block[0xE] = (u8)(p->stage >> 8);
+		block[0xF] = (u8)p->stage;
+		block[0x10] = (u8)(t >> 24);
+		block[0x11] = (u8)(t >> 16);
+		block[0x12] = (u8)(t >> 8);
+		block[0x13] = (u8)t;
+		block[0xB] = p->rules_x[0];
+		memcpy(block + 0x20, p->rules_x + 1, 8);
+		for (i = 0; i < 4; i++)
+			block[0x30 + i] = (u8)(bits >> (24 - 8 * i));
+		return;
 	}
 	/* Doubles' rules: stock, 4 stocks, 8 minutes, friendly fire, no pause, teams */
 	block[0x0] = 0x32;

@@ -42,6 +42,8 @@ typedef struct {
 	int doubles;
 	char home[13];	/* the home's room code (made on the network thread) */
 	int pick_ch, pick_color;	/* this player's fighter, for the home's pick */
+	int friends;	/* a Friends room (so_ygf_*): `direct` names the friend whose room it is */
+	char pass[12];	/* ...and its password, as typed ("" none given) */
 } SoYgwsParams;
 
 typedef enum {
@@ -78,6 +80,14 @@ SoYgwsState so_ygws_state(void);
 /* SO_YGWS_PEER: copies the opponent once; returns 0, or < 0. */
 int so_ygws_take_peer(SoYgwsPeer *out);
 void so_ygws_error(char *out, int size);
+/* A Friends room's match is over: the winner's port, or -1 (the room settles it as void) */
+void so_ygws_friends_end(int winner);
+/* That match was ended by the game (not a drop): its room is still ours */
+int so_ygws_friends_ended(void);
+/* The next match in the same room: this player locked in, with a new address and token */
+void so_ygws_friends_go(const SoYgwsParams *params);
+/* The search failed for want of the room's password: 1 with the friend's code */
+int so_ygws_wants_password(char *code, int size);
 /* SO_YGWS_SIGNIN: "Go to <url> and enter <code>" */
 void so_ygws_signin_text(char *out, int size);
 /* The sign-in's link with the code in it (empty when YouGame gave none) */

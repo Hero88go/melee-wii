@@ -31,6 +31,7 @@ typedef enum {
 	SO_CLIENT_CONNECTED,
 	SO_CLIENT_DISCONNECTED,	/* an opponent left, or we did */
 	SO_CLIENT_ERROR,	/* see so_client_error() */
+	SO_CLIENT_ROOM,	/* between two matches of a YouGame Friends room: still with the friend, no netplay */
 } SoClientState;
 
 /* Once, after the kernel's network is up. Returns 0 when online play is
@@ -58,6 +59,10 @@ int so_client_set_unranked(int provider);
  * Doubles (a Teams search); 0 for every other row. so_client_doubles: the flag. */
 int so_client_set_doubles(int on);
 int so_client_doubles(void);
+/* 1 while in a Friends room with no match running yet after an earlier one (also while the next one connects) */
+int so_client_in_room(void);
+/* The player locked in there. The client lock is not held. */
+void so_client_room_pick(int ch, int color);
 /* the search the game asked for last (after so_client_find_match), -1 none */
 int so_client_search_mode(void);
 

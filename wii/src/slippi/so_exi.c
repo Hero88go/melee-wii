@@ -356,7 +356,7 @@ static u16 random_stage(void)
 static const SoMatchResult *current_match(void)
 {
 	SoClientState st = so_client_state();
-	if (st == SO_CLIENT_CONNECTING || st == SO_CLIENT_CONNECTED || st == SO_CLIENT_DISCONNECTED)
+	if (st == SO_CLIENT_CONNECTING || st == SO_CLIENT_CONNECTED || st == SO_CLIENT_DISCONNECTED || so_client_in_room())
 		return so_client_match();
 	return NULL;
 }
@@ -1463,6 +1463,8 @@ static void utf8_append(char *dst, int size, const char *src, int chars)
 
 static u8 mm_state(void)
 {
+	if (so_client_in_room())
+		return MM_CONNECTION_SUCCESS;	/* (a Friends room between matches: still with the friend) */
 	switch (so_client_state()) {
 	case SO_CLIENT_SEARCHING: return MM_MATCHMAKING;
 	case SO_CLIENT_CONNECTING: return MM_OPPONENT_CONNECTING;
@@ -1717,6 +1719,12 @@ static void on_get_match_state(void)
 		}
 		m = so_client_match();
 		x.local_idx = m->local_player_index;
+		if (so_client_in_room()) {
+			/* the friend is choosing, or the next match is connecting */
+			x.have_client = 0;
+			x.remote_idx = x.local_idx ? 0 : 1;
+			break;
+		}
 		if (!x.have_client) {
 			/* First answer since connecting: the stages this match allows,
 			 * and our selections (made before the connection) go out. */
@@ -1786,6 +1794,14 @@ static void on_get_match_state(void)
 		} else {
 			chat_player = x.local_idx;
 		}
+		if (so_np_controls_refused()) {
+			so_client_unlock();
+			so_log("exi: the opponent's control options can't be played here: ending the lobby");
+			cleanup();
+			strlcpy(x.forced_error, "Your friend must turn off Tap jump off, Tilt stick and movement assists to play a Wii.",
+				sizeof(x.forced_error));
+			continue;
+		}
 		if (local_ready && remote_ready) {
 			int broken = check_rules(remotes);
 			if (broken) {
@@ -1814,7 +1830,10 @@ static void on_get_match_state(void)
 	r[0x003] = x.local_idx;
 	r[0x004] = x.remote_idx;
 
-	/* Always: mode, timer and items. */
+	/* Always: mode, timer and items (a Friends room's are its own, already in the block). */
+	if (built && so_yg_doubles_plan() != NULL && so_yg_doubles_plan()->friends) {
+		m = current_match();
+	} else {
 	x.match_block[0x00] = 0x32;	/* stock mode, timer counting down */
 	x.match_block[0x03] = 0x4C;	/* score UI hidden */
 	so_put_u32(x.match_block + 0x10, 8 * 60);
@@ -1832,6 +1851,7 @@ static void on_get_match_state(void)
 		so_put_u32(x.match_block + 0x23, hi);
 		so_put_u32(x.match_block + 0x27, lo);
 	}
+	}
 
 	so_put_u32(r + 0x005, rng);
 	r[0x009] = delay;
@@ -1839,7 +1859,7 @@ static void on_get_match_state(void)
 	r[0x00B] = chat_id;
 	r[0x00C] = chat_player;
 	/* 0x00D, 0x00E: ranks (Ranked only) */
-	if (x.have_client)
+	if (x.have_client || so_client_in_room())
 		so_game_string(user->display_name, 15, r + 0x00F);
 	if (m) {
 		char opponents[64] = "";
@@ -1905,7 +1925,7 @@ static volatile int history_loaded;
 static void on_find_opponent(const u8 *p)
 {
 	SoSearch search;
-	int len = 0;
+	int len = 0, i;
 	memset(&search, 0, sizeof(search));
 	search.mode = p[1];
 	while (len < 18 && p[2 + len])
@@ -1917,7 +1937,10 @@ static void on_find_opponent(const u8 *p)
 	if (search.mode == 2) {	/* ONLINE_MODE_DIRECT */
 		if (!history_loaded)
 			load_history();
-		remember_code(search.connect_code, len);
+		/* (a YouGame Friends room's password is typed there too: never kept) */
+		for (i = 0; i + 1 < len; i += 2)
+			if (search.connect_code[i] == 0x81 && search.connect_code[i + 1] == 0x94)
+				remember_code(search.connect_code, len);
 	}
 	x.mode = search.mode;
 	x.have_client = 0;
@@ -1936,7 +1959,7 @@ static void on_find_opponent(const u8 *p)
 		return;
 	}
 	so_log("exi: find opponent (mode %u)", (unsigned)search.mode);
-	if (search.mode == SO_MODE_UNRANKED && so_client_doubles())
+	if (search.mode == SO_MODE_DIRECT || (search.mode == SO_MODE_UNRANKED && so_client_doubles()))
 		so_yg_doubles_pick(x.local_sel.character_id, x.local_sel.character_color);
 	so_client_find_match(&search);
 	if (search.mode == SO_MODE_UNRANKED && so_client_search_mode() == SO_MODE_TEAMS) {
@@ -1967,6 +1990,8 @@ static void on_set_selections(const u8 *p)
 	s.alt_stage_mode = p[9];
 	s.rng_offset = so_random() % 0xFFFF;
 	merge_selections(&x.local_sel, &s);
+	if (s.is_character_selected && so_client_in_room())
+		so_client_room_pick(s.character_id, s.character_color);
 	if (x.have_client) {
 		so_client_lock();
 		if (so_np_status() == SO_NP_CONNECTED)
@@ -2631,6 +2656,12 @@ void so_exi_write(const u8 *request, u32 dma_len)
 			g.chars[1] = info[0x60 + 0x24];
 			g.frames = (long)so_get_u32(p + 1);
 			so_ygws_ranked_game_end(&g);
+		}
+		if (so_yg_doubles_plan() != NULL && so_yg_doubles_plan()->friends) {
+			const u8 *p = request + 1;
+			SoYgrGame g;
+			so_ygr_game_outcome(&g, p[14], (s8)p[15], (s8)p[13]);
+			so_ygws_friends_end(g.winner);
 		}
 		log_game();	/* the game is over */
 		so_suggest_log();

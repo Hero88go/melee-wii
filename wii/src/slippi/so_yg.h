@@ -31,6 +31,10 @@ const SoMatchResult *so_yg_result(void);
 void so_yg_doubles_pick(int ch, int color);
 /* Doubles: the setup the match room froze, once matched (NULL otherwise): so_exi.c writes it into the game */
 const SoYgdPlan *so_yg_doubles_plan(void);
+/* A Friends room's match has ended and its room is still open: 1, and the search goes on in it (SO_MM_SEARCHING) */
+int so_yg_room_hold(void);
+/* The player locked in for the next match there */
+void so_yg_room_go(int ch, int color);
 
 /* A Slippi connect code as the game hands it over (full-width Shift-JIS)
  * in ASCII ("ABCD#123"); "" when it has other characters. */

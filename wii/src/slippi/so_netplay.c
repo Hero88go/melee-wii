@@ -121,6 +121,7 @@ typedef struct {
 	/* YouGame Doubles (Melee Unlocked's Friends lobby match): the build says setup hash and Friends lobby,
 	 * and the setup hash (0xE6) goes out before frame 1, as Melee Unlocked's lobby matches demand */
 	u8 mu_doubles, hash_have, hash_sent;
+	u8 mu_controls, controls_refused;
 	u64 hash_inputs, hash_setup;
 	u8 hash_logged[SO_MAX_PLAYERS];
 	u8 remote_early[3];	/* the peer's build takes Melee Unlocked's early inputs (0xE1) */
@@ -725,6 +726,25 @@ static void on_data(const u8 *data, u32 len, ENetPeer *peer, u64 now_us)
 		}
 		break;
 	}
+	case 0xEA: {
+		/* controls_wire.h version 3: 'M' 'U' 'C' 3, kind, sender; an offer adds its sequence, bits and movement */
+		const u8 *b = data + 1;
+		if (np->mu_controls != 2 || len - 1 != 9 || b[0] != 'M' || b[1] != 'U' || b[2] != 'C' || b[3] != 3 || b[4] != 0 ||
+		    !hint_owner(peer, b[5]))
+			break;
+		np->controls_refused = (b[7] & 0x0F) || b[8];
+		so_log("np: player %u offers control options %02x, movement %02x%s", (unsigned)b[5] + 1, (unsigned)b[7], (unsigned)b[8],
+			np->controls_refused ? ": this Wii can't play them" : "");
+		if (b[7] & 0x20) {	/* 20XX 1.03: no */
+			u8 no[10] = { 0xEA, 'M', 'U', 'C', 3, 1, 0, 0, 0, 0 };
+			no[6] = np->local_idx;
+			no[7] = b[5];
+			no[8] = b[6];
+			send_all(no, sizeof(no));
+			flush();
+		}
+		break;
+	}
 	case SO_MU_MSG_BUILD: {
 		/* 'M' 'U' 'B' version, port, mod view, fingerprint, name (each a
 		 * length and its bytes), caps: bit 0 "takes early inputs" */
@@ -990,6 +1010,17 @@ int so_np_init(void)
 }
 
 static u8 s_doubles_next;
+static u8 s_controls_next;	/* 0 not a room, 1 a room, 2 a personal one */
+
+void so_np_controls_next(int on)
+{
+	s_controls_next = (u8)on;
+}
+
+int so_np_controls_refused(void)
+{
+	return np && np->controls_refused;
+}
 
 void so_np_doubles_next(int on)
 {
@@ -1046,6 +1077,7 @@ int so_np_start(const SoMatchResult *match, u16 port, const SoConfig *config)
 	np->mu_build = config->provider == SO_PROVIDER_YOUGAME;
 	np->mu_ranked = np->mu_build && config->yg_ranked;
 	np->mu_doubles = np->mu_build && s_doubles_next;
+	np->mu_controls = np->mu_doubles ? s_controls_next : 0;
 	np->hash_have = np->hash_sent = 0;
 	memset(np->hash_logged, 0, sizeof(np->hash_logged));
 
@@ -1194,8 +1226,18 @@ void so_np_poll(void)
 					b[11u + b[8]] |= SO_MU_CAPS2_FRIENDS_LOBBY;
 					b[12u + b[8]] |= SO_MU_CAPS3_SETUP_HASH;
 				}
+				if (np->mu_controls && len) {
+					/* a Friends room: the host's item settings; a personal room's control options and rules (caps4, caps5) */
+					b[len - 1] |= 0x80 | (np->mu_controls == 2 ? 0x01 : 0);
+					b[len++] = np->mu_controls == 2 ? 0x10 : 0;
+				}
 				if (len) {
 					send_all(b, len);
+					if (np->mu_controls == 2) {
+						u8 o[10] = { 0xEA, 'M', 'U', 'C', 3, 0, 0, 1, 0, 0 };
+						o[6] = np->local_idx;
+						send_all(o, sizeof(o));	/* our offer: none */
+					}
 					flush();
 				}
 				np->mu_build_sent = 1;

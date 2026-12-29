@@ -100,7 +100,7 @@ static int yougame(void)
 }
 
 static const char *const state_names[] = {
-	"off", "idle", "searching", "connecting", "connected", "disconnected", "error",
+	"off", "idle", "searching", "connecting", "connected", "disconnected", "error", "in the room",
 };
 
 const char *so_client_state_name(SoClientState state)
@@ -379,6 +379,13 @@ static void begin_search(void)
 
 /* One step of the state machine; the lock is held. */
 /* Both Unranked: one step of the two searches (so_dual.h's turns on the socket) */
+static void room_next(void)
+{
+	const SoYgdPlan *plan = yougame() ? so_yg_doubles_plan() : NULL;
+	so_np_doubles_next(plan != NULL);
+	so_np_controls_next(plan && plan->friends ? plan->controls ? 2 : 1 : 0);
+}
+
 static void dual_step(void)
 {
 	SoDual *d = &s_dual;
@@ -423,15 +430,46 @@ static void dual_step(void)
 		return;
 	}
 	s_dual_on = 0;
-	if ((so_np_doubles_next(yougame() && so_yg_doubles_plan() != NULL), so_np_start(&c.match, c.port, &c.config)) < 0)
+	if ((room_next(), so_np_start(&c.match, c.port, &c.config)) < 0)
 		set_error("Failed to start netplay");
 	else
 		set_state(SO_CLIENT_CONNECTING);
 }
 
+static u8 s_in_room, s_room_picked;	/* a Friends room after its first match; locked in for the next */
+
+int so_client_in_room(void)
+{
+	return s_in_room && (c.state == SO_CLIENT_ROOM || c.state == SO_CLIENT_CONNECTING);
+}
+
+void so_client_room_pick(int ch, int color)
+{
+	lock_c();
+	if (c.state == SO_CLIENT_ROOM && !s_room_picked) {
+		s_room_picked = 1;
+		so_log("client: locked in for the room's next match");
+		so_yg_room_go(ch, color);
+	}
+	unlock_c();
+	so_event_signal(&c.wake);
+}
+
 static void step(void)
 {
 	switch (c.state) {
+	case SO_CLIENT_ROOM:
+		so_yg_poll();
+		if (so_yg_state() == SO_MM_ERROR) {
+			set_error(so_yg_error());
+		} else if (so_yg_state() == SO_MM_MATCHED) {
+			c.match = *so_yg_result();
+			if ((room_next(), so_np_start(&c.match, c.port, &c.config)) < 0)
+				set_error("Failed to start netplay");
+			else
+				set_state(SO_CLIENT_CONNECTING);
+		}
+		break;
 	case SO_CLIENT_SEARCHING:
 		if (s_dual_on) {
 			dual_step();
@@ -444,7 +482,7 @@ static void step(void)
 				set_error(so_yg_error());
 			} else if (so_yg_state() == SO_MM_MATCHED) {
 				c.match = *so_yg_result();
-				if ((so_np_doubles_next(yougame() && so_yg_doubles_plan() != NULL), so_np_start(&c.match, c.port, &c.config)) < 0)
+				if ((room_next(), so_np_start(&c.match, c.port, &c.config)) < 0)
 					set_error("Failed to start netplay");
 				else
 					set_state(SO_CLIENT_CONNECTING);
@@ -457,7 +495,7 @@ static void step(void)
 		} else if (so_mm_state() == SO_MM_MATCHED) {
 			c.match = *so_mm_result();
 			so_mm_stop();
-			if ((so_np_doubles_next(yougame() && so_yg_doubles_plan() != NULL), so_np_start(&c.match, c.port, &c.config)) < 0)
+			if ((room_next(), so_np_start(&c.match, c.port, &c.config)) < 0)
 				set_error("Failed to start netplay");
 			else
 				set_state(SO_CLIENT_CONNECTING);
@@ -479,8 +517,16 @@ static void step(void)
 		break;
 	case SO_CLIENT_CONNECTED:
 		so_np_poll();
-		if (so_np_status() == SO_NP_DISCONNECTED)
-			set_state(SO_CLIENT_DISCONNECTED);
+		if (so_np_status() == SO_NP_DISCONNECTED) {
+			if (yougame() && so_yg_room_hold()) {
+				so_np_stop();
+				s_in_room = 1;
+				s_room_picked = 0;
+				set_state(SO_CLIENT_ROOM);
+			} else {
+				set_state(SO_CLIENT_DISCONNECTED);
+			}
+		}
 		break;
 	case SO_CLIENT_DISCONNECTED:
 		so_np_poll();	/* lets the disconnects complete */
@@ -563,7 +609,7 @@ static u32 NetworkThread(void *unused)
 	for (;;) {
 		u32 wait = IDLE_US, t_held, t_send, t_step;
 		if (c.state == SO_CLIENT_SEARCHING || c.state == SO_CLIENT_CONNECTING ||
-		    c.state == SO_CLIENT_CONNECTED || c.state == SO_CLIENT_DISCONNECTED)
+		    c.state == SO_CLIENT_CONNECTED || c.state == SO_CLIENT_DISCONNECTED || c.state == SO_CLIENT_ROOM)
 			wait = so_np_wait_hint_us(SERVICE_US);
 		if (c.pads_held && wait > PAD_HOLD_CHECK_US)
 			wait = PAD_HOLD_CHECK_US;	/* also woken when the socket's queue empties */
@@ -893,6 +939,7 @@ void so_client_find_match(const SoSearch *asked)
 		if (ranked)
 			so_log("client: YouGame Ranked: a best-of-3 set");
 		c.search = *search;
+		s_in_room = 0;
 		c.search_requested = 1;
 		c.cancel_requested = 0;
 		c.error[0] = '\0';

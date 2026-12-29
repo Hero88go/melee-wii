@@ -55,6 +55,7 @@ typedef struct {
 
 static Yg *ygp;
 #define yg (*ygp)
+static int s_asked_pass;	/* the last search ended asking for the room's password */
 static int s_pick_ch = 2, s_pick_color;	/* Doubles: the fighter this player picked (so_yg_doubles_pick) */
 
 void so_yg_doubles_pick(int ch, int color)
@@ -117,9 +118,60 @@ static void stun_send(int server)
 	yg.stun_sent_ms = so_time_ms();
 }
 
+static int s_room_next;	/* so_yg_room_go: the address first, then the session that is still in the room */
+
+static void new_match_ids(void)
+{
+	u8 rnd[8];
+	char hex[17];
+	u64 m = 0;
+	int i;
+	do
+		so_entropy_bytes(&yg.params.token, sizeof(yg.params.token));
+	while (!yg.params.token);
+	yg.params.token |= 1;
+	so_entropy_bytes(rnd, 8);
+	for (i = 0; i < 8; i++)
+		m = (m << 8) | rnd[i];
+	so_yg_hex64(m, hex);
+	so_snprintf(yg.params.match, sizeof(yg.params.match), "yg-%s", hex);
+}
+
+int so_yg_room_hold(void)
+{
+	if (!ygp || yg.state != SO_MM_MATCHED || !yg.peer.doubles || !yg.peer.plan.friends || !so_ygws_friends_ended())
+		return 0;
+	so_ygws_relay_off();
+	yg.phase = PH_SESSION;
+	yg.state = SO_MM_SEARCHING;
+	yg.keepalive_ms = so_time_ms();
+	s_room_next = 0;
+	so_log("yg: the match is over: staying in the friend's room");
+	return 1;
+}
+
+void so_yg_room_go(int ch, int color)
+{
+	so_yg_doubles_pick(ch, color);
+	yg.params.pick_ch = s_pick_ch;
+	yg.params.pick_color = s_pick_color;
+	new_match_ids();
+	yg.stun_server = yg.stun_try = yg.stun_answered = 0;
+	yg.stun_sent_ms = 0;
+	s_room_next = 1;
+	yg.phase = PH_STUN;
+}
+
 static void start_session(void)
 {
 	int res;
+	if (s_room_next) {
+		s_room_next = 0;
+		so_ygws_friends_go(&yg.params);
+		yg.phase = PH_SESSION;
+		yg.keepalive_ms = so_time_ms();
+		return;
+	}
 	if (!yg.params.ext[0])
 		so_log("yg: no STUN server answered; only the LAN address goes out");
 	SO_PHASE("yg session");
@@ -396,6 +448,8 @@ static void poll_session(void)
 		break;
 	case SO_YGWS_FAILED: {
 		char text[128];
+		if (yg.params.friends)
+			s_asked_pass = so_ygws_wants_password(text, sizeof(text));
 		so_ygws_error(text, sizeof(text));
 		fail(text);
 		break;
@@ -480,11 +534,29 @@ int so_yg_start(const SoConfig *config, const SoSearch *search, const SoMmServer
 	 * best-of-3 set per room, as Melee Unlocked plays it */
 	yg.params.ranked = search->mode == SO_MODE_RANKED;
 	if (search->mode == SO_MODE_DIRECT) {
+		char code[24];
 		so_yg_code_ascii(search->connect_code, search->connect_code_len, yg.params.direct, sizeof(yg.params.direct));
 		if (!yg.params.direct[0]) {
 			fail("YouGame Direct needs a code of letters, numbers and #");
 			return 0;
 		}
+		if (!strchr(yg.params.direct, '#') && s_asked_pass) {
+			/* the last search said the room has a password: this is it */
+			s_asked_pass = 0;
+			if (strlen(yg.params.direct) < sizeof(yg.params.pass) && so_ygws_wants_password(code, sizeof(code))) {
+				strlcpy(yg.params.pass, yg.params.direct, sizeof(yg.params.pass));
+				strlcpy(yg.params.direct, code, sizeof(yg.params.direct));
+			}
+		}
+		s_asked_pass = 0;
+		if (!strchr(yg.params.direct, '#')) {
+			fail("Type your friend's full YouGame code, like ABCD#123");
+			return 0;
+		}
+		/* the friend's room, as Melee Unlocked's Friends row (so_ygws.c frd_session) */
+		yg.params.friends = 1;
+		yg.params.pick_ch = s_pick_ch;
+		yg.params.pick_color = s_pick_color;
 	} else if (search->mode == SO_MODE_TEAMS) {
 		/* Doubles (so_yg_dbl.h): a home of this player's own, held in mode doubles, then its search */
 		u8 code[12];

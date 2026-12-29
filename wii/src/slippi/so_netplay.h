@@ -180,5 +180,10 @@ void so_np_stats(SoNpStats *out);
 /* YouGame Doubles: the next match is one (its build says setup hash and Friends lobby); then the setup hash
  * Melee Unlocked compares before frame 1 (sent once per value, on the reliable channel) */
 void so_np_doubles_next(int on);
+/* The next so_np_start is a Friends room's match whose rules are personal: the build says so, and the control options
+ * (0xEA, wire version 3) are exchanged: this Wii offers none. */
+void so_np_controls_next(int on);
+/* 1 when an opponent plays with options this Wii can't (tap jump off, tilt stick, movement assists) */
+int so_np_controls_refused(void);
 void so_np_setup_hash(u64 inputs, u64 setup);
 #endif

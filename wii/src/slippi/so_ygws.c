@@ -1989,6 +1989,586 @@ static void dbl_session(u32 id)
 	}
 }
 
+/* ---- Friends rooms (so_ygf_*): the room a friend's code names, as Melee Unlocked's Friends row ---------
+ * slippi_online.cpp join_friends_typed and typed_join_tick: a typed code is that player's own room. Two friends who
+ * type each other's code are each alone in the other's room; the higher code stays there, the lower one goes to its
+ * own room after 8 s, waits 12 s, then tries the friend's again. */
+#define FRD_ALONE_MS 8000
+#define FRD_OWN_MS 12000
+#define FRD_LOOK_MS 45000
+#define FRD_RULES_MS 3000
+enum { FRD_OVER = 0, FRD_OTHER, FRD_AGAIN };
+
+static volatile int s_friends_end;	/* the match's end from the game thread: 0 none, 1 void, 2 + the winner's port */
+
+static volatile int s_friends_over;	/* the last match ended by itself: kept until the next one is made (the room may be open again before the other game hangs up) */
+static volatile int s_friends_go;	/* the player locked in for the next match in the room (so_ygws_friends_go) */
+static char s_wants_pass[24];	/* the friend whose room asked for a password, for the next search */
+
+void so_ygws_friends_end(int winner)
+{
+	s_friends_over = 1;
+	s_friends_end = winner == 0 || winner == 1 ? 2 + winner : 1;
+}
+
+int so_ygws_friends_ended(void)
+{
+	return s_friends_over;
+}
+
+void so_ygws_friends_go(const SoYgwsParams *params)
+{
+	so_mutex_lock(&s_lock);
+	strlcpy(s_p.ext, params->ext, sizeof(s_p.ext));
+	strlcpy(s_p.lan, params->lan, sizeof(s_p.lan));
+	strlcpy(s_p.match, params->match, sizeof(s_p.match));
+	s_p.token = params->token;
+	s_p.pick_ch = params->pick_ch;
+	s_p.pick_color = params->pick_color;
+	so_mutex_unlock(&s_lock);
+	s_friends_go = 1;
+}
+
+int so_ygws_wants_password(char *code, int size)
+{
+	strlcpy(code, s_wants_pass, size);
+	return code[0] != '\0';
+}
+
+enum { FRD_LOCKED = 9 };
+
+/* the password in this search's spelling: the Wii's code entry has capitals only, so also in small letters and with a
+ * capital first. 0 when there is no such spelling */
+static int frd_pass(int form, char out[12])
+{
+	int i;
+	strlcpy(out, s_p.pass, 12);
+	for (i = form == 2 ? 1 : 0; form && out[i]; i++)
+		if (out[i] >= 'A' && out[i] <= 'Z')
+			out[i] += 32;
+	return out[0] != '\0' && form < 3 && (!form || strcmp(out, s_p.pass) != 0);
+}
+
+/* One of a player's room codes: its ticket, then its socket. 0 open, 1 refused (the next code), FRD_LOCKED, -1 the session failed */
+static int frd_open(u32 id, const SoYgdTicket *tk, const char *code, const char *pass)
+{
+	static char body[3072], path[1800];
+	char enc[1600];
+	if (so_ygf_ticket_body(body, sizeof(body), tk, code) < 0) {
+		fail(id, "Could not build the YouGame room ticket");
+		return -1;
+	}
+	if (dbl_ticket(id, body, s_ticket_url, sizeof(s_ticket_url), s_ticket, sizeof(s_ticket), s_room, sizeof(s_room)) < 0)
+		return -1;
+	if (!s_room[0])
+		strlcpy(s_room, code, sizeof(s_room));
+	s_ticket_at = so_time_ms();
+	so_yg_form_escape(s_ticket, enc, sizeof(enc));
+	so_snprintf(path, sizeof(path), "/room/%s?ticket=%s", s_room, enc);
+	if (pass[0]) {
+		so_yg_form_escape(pass, enc, sizeof(enc));
+		strlcpy(path + strlen(path), "&pass=", sizeof(path) - strlen(path));
+		strlcpy(path + strlen(path), enc, sizeof(path) - strlen(path));
+	}
+	s_ws->refused[0] = '\0';
+	if (ws_connect(id, s_ticket_url, path) == 0)
+		return 0;
+	return strcmp(s_ws->refused, "locked") == 0 ? FRD_LOCKED : 1;
+}
+
+static int frd_stopped(void *id)
+{
+	return stopped(*(u32 *)id);
+}
+
+/* Where the friend's launcher says their public or password room is (the players' shared world): 1 with its code. Only
+ * read, never written; without an answer the friend's own room is tried. */
+static int frd_find(u32 id, const SoYgdTicket *tk, const char *home, char room[13], int *locked)
+{
+	static SoYgfWorld world;
+	static char body[1024], path[1800], turl[sizeof(s_ticket_url)], ticket[sizeof(s_ticket)];
+	char enc[1600], none[32];
+	int status = 0, n;
+	SoJson doc;
+	*locked = 0;
+	if (so_ygf_world_body(body, sizeof(body), tk) < 0)
+		return 0;
+	url(path, 160, "/api/multiplayer/ticket");
+	n = http(id, "POST", path, "application/json", body, s_access, &status);
+	if (status != 200 || n <= 0 || so_json_parse(&doc, s_resp, (u32)n) < 0) {
+		so_log("yg: room: the players' world gave no ticket (%d)", status);
+		return 0;
+	}
+	so_json_get_string(&doc, "url", turl, sizeof(turl), "");
+	so_json_get_string(&doc, "ticket", ticket, sizeof(ticket), "");
+	(void)none;
+	if (!turl[0] || !ticket[0])
+		return 0;
+	so_yg_form_escape(ticket, enc, sizeof(enc));
+	so_snprintf(path, sizeof(path), "/world/player-mains?ticket=%s", enc);
+	if (ws_connect(id, turl, path) < 0)
+		return 0;
+	so_ygf_world_init(&world, s_p.direct, home);
+	n = so_ws_stream(s_ws, "\"welcome\"", so_ygf_world_feed, &world, frd_stopped, &id, 8000);
+	ws_end();
+	if (!so_ygf_world_room(&world, room, locked)) {
+		so_log("yg: room: the friend shares no room of another code%s", n ? "" : " (the list did not come whole)");
+		return 0;
+	}
+	so_log("yg: room: the friend has a %s room (%s)", *locked ? "password" : "public", room);
+	return 1;
+}
+
+static void frd_leave(void)
+{
+	char out[96];
+	if (so_ygf_leave(out, sizeof(out)) > 0)
+		ws_send(out);
+	ws_send("{\"t\":\"leave\"}");
+	ws_end();
+}
+
+/* In the open room until its match is over (FRD_OVER), nobody came within alone_ms (FRD_OTHER; 0: stays), or its socket
+ * dropped before a match (FRD_AGAIN) */
+static int frd_room(u32 id, u32 alone_ms, const char *settings)
+{
+	static char out[5120];
+	static SoYgdAgree a;
+	static SoYgdState st, s2;
+	static SoYgwsPeer peer;
+	static SoYgCand cand[SO_YGWS_PEERS + 1];	/* by connection: Melee Unlocked sends its own as soon as it sits down */
+	SoYgfRules rules;
+	char me_id[64] = "", acks[SO_YGWS_PEERS + 1][64], shown[64] = "";
+	int ncand = 0, nacks = 0, have_state = 0, hello_seat = -1, planned = 0, published = 0, finished = 0, k, owe = 0;
+	int waiting = 0, games = 0;	/* waiting: between two matches, this player not locked in again yet */
+	long fix_rev = -1, start_rev = -1;
+	u32 start = so_time_ms(), ping_at = start, pick_at = 0, rules_at = 0, cand_at = 0, planned_at = 0, all_at = 0, agree_until = 0,
+	    flush_at = 0, alone_at = start, crowd_at = start, start_at = 0;
+	so_ygd_agree_init(&a);
+	memset(&st, 0, sizeof(st));
+	memset(&peer, 0, sizeof(peer));
+	memset(&rules, 0, sizeof(rules));
+	s_relay_want = s_relay_state = s_peer_relay_ok = 0;
+	s_relay_agreed = 0;
+	s_rtx_head = s_rtx_tail = 0;
+	s_friends_end = s_friends_go = s_friends_over = 0;
+	while (!stopped(id)) {
+		int res = so_ws_poll(s_ws, s_relay_state == 1 ? RELAY_POLL_MS : POLL_MS);
+		u32 now = so_time_ms();
+		if (res == SO_WS_MESSAGE) {
+			SoJson doc;
+			char t[24], op[12];
+			int r;
+			if (so_json_parse(&doc, s_ws->msg, s_ws->msg_len) < 0 || so_json_type(&doc) != SO_JSON_OBJECT)
+				continue;
+			so_json_get_string(&doc, "t", t, sizeof(t), "");
+			if (!published && (strcmp(t, "error") == 0 || strcmp(t, "kicked") == 0 || strcmp(t, "roomClosed") == 0)) {
+				char text[128];
+				so_json_get_string(&doc, "error", text, sizeof(text), strcmp(t, "kicked") == 0 ? "The host removed you from the room" :
+					"Your friend's room closed");
+				so_log("yg: room: refused: %.200s", s_ws->msg);
+				ws_end();
+				fail(id, text);
+				return FRD_OVER;
+			}
+			so_ygd_agree_observe(&a, &doc);
+			if (!me_id[0])
+				dbl_participant(&doc, a.me, me_id, sizeof(me_id));
+			r = so_ygd_state(&doc, &s2);
+			if (r == 1 && s2.error[0]) {
+				so_log("yg: room: the room said %s (rev %ld)", s2.error, s2.rev);
+				start_rev = fix_rev = -1;
+			}
+			if (r == 1 && s2.size > 0) {
+				st = s2;
+				have_state = 1;
+			}
+			if (have_state && st.host >= 0 && st.host < st.size && !planned &&
+			    so_ygf_take_rules_x(&doc, a.host, st.seats[st.host].id, &rules)) {
+				const char *no = so_ygf_rules_refused(&rules);
+				if (no) {
+					so_log("yg: room: rules this Wii can't play (set %d, flags %02x)", rules.x[9] >> 6, rules.x[10]);
+					frd_leave();
+					fail(id, no);
+					return FRD_OVER;
+				}
+				if (so_ygf_rules_ack(out, sizeof(out), &rules, me_id) > 0)
+					ws_send(out);
+			}
+			if (rules.have) {
+				char from[64], who_id[64];
+				if (so_ygf_take_ack(&doc, rules.rev, from, sizeof(from), who_id, sizeof(who_id)) && strcmp(from, a.me) != 0) {
+					for (k = 0; k < nacks && strcmp(acks[k], who_id) != 0; k++)
+						;
+					if (k == nacks && nacks < SO_YGWS_PEERS + 1)
+						strlcpy(acks[nacks++], who_id, sizeof(acks[0]));
+				}
+			}
+			so_json_get_string(&doc, "op", op, sizeof(op), "");
+			if (!planned && strcmp(t, "yg.mu.lobby") == 0 && strcmp(op, "setup") == 0 && me_id[0]) {
+				if (!rules.have || so_ygf_setup(&doc, &a, me_id, settings, &rules, &peer.plan) < 0 || peer.plan.ports != 2) {
+					so_log("yg: room: the match can't be played here (%s): %.600s", rules.have ? peer.plan.why : "no item settings",
+						s_ws->msg);
+					frd_leave();
+					fail(id, "The room started a match the Wii can't play. It plays Friends rooms with two players.");
+					return FRD_OVER;
+				}
+				planned = 1;
+				planned_at = now;
+				peer.doubles = 1;	/* (the setup names the match, as in Doubles) */
+				peer.my_slot = peer.plan.local_port;
+				s_my_port = peer.my_slot + 1;
+				peer.count = 0;
+				for (k = 0; k < peer.plan.humans; k++) {
+					SoYgSeat *o = k == peer.my_slot ? &peer.me : &peer.others[peer.count++];
+					strlcpy(o->id, peer.plan.port[k].id, sizeof(o->id));
+					strlcpy(o->conn, peer.plan.port[k].conn, sizeof(o->conn));
+					strlcpy(o->name, peer.plan.port[k].name, sizeof(o->name));
+					o->slot = k;
+				}
+				so_log("yg: room: the host started the match (stage %d, seed %u): we are port %d of %d", peer.plan.stage,
+					(unsigned)peer.plan.seed, peer.my_slot + 1, peer.plan.ports);
+				set_state(id, SO_YGWS_ROOM);
+			}
+			if (strcmp(t, "msg") == 0 && !(planned && dbl_relay_frame(&doc, &peer))) {
+				SoYgCand c;
+				char err[96];
+				r = so_yg_cand_parse(&doc, s_compat, &c, err, sizeof(err));
+				if (r < 0 && !published) {
+					frd_leave();
+					fail(id, err);
+					return FRD_OVER;
+				}
+				if (r == 1) {
+					for (k = 0; k < ncand && strcmp(cand[k].from, c.from) != 0; k++)
+						;
+					if (k == ncand)
+						ncand = k < SO_YGWS_PEERS + 1 ? ncand + 1 : ncand;
+					if (k < SO_YGWS_PEERS + 1)
+						cand[k] = c;
+				}
+			}
+		} else if (res == SO_WS_CLOSED) {
+			so_tls_close(s_wstls);
+			if (s_relay_state == 1)
+				so_socket_set_relay(NULL);
+			if (!published && !games)
+				return s_ws->close_code == 4003 ? FRD_LOCKED : FRD_AGAIN;
+			if (!published || finished)
+				fail(id, "The connection to your friend's room was lost");
+			so_log("yg: room: closed %s", published && !finished ? "during the match" : "between matches");
+			return FRD_OVER;
+		}
+		/* the match is over and the room open again: the same room's next one, once this player locks in */
+		if (published && finished && have_state && !st.has_setup) {
+			games++;
+			waiting = 1;
+			planned = published = finished = owe = 0;
+			ncand = 0;
+			planned_at = all_at = cand_at = agree_until = 0;
+			memset(&peer, 0, sizeof(peer));
+			if (s_relay_state == 1)
+				so_socket_set_relay(NULL);
+			s_relay_want = s_relay_state = s_peer_relay_ok = 0;
+			s_relay_agreed = 0;
+			s_friends_end = 0;
+			start_rev = fix_rev = -1;
+			start_at = pick_at = 0;
+			start = alone_at = crowd_at = now;
+			k = me_id[0] ? so_ygd_my_seat(&st, me_id) : -1;
+			if (k >= 0 && so_ygf_unpick(out, sizeof(out), k) > 0)
+				ws_send(out);
+			set_state(id, SO_YGWS_ROOM);
+			so_log("yg: room: match %d is over; still in the room", games);
+		}
+		if (waiting && s_friends_go) {
+			waiting = s_friends_go = 0;
+			pick_at = 0;
+			so_log("yg: room: locked in for the next match");
+		}
+		if (have_state && me_id[0] && !planned) {
+			int mine = so_ygd_my_seat(&st, me_id), i, others = 0, cpus = 0, before = 0, ready = 1, open_cpu = -1;
+			for (i = 0; i < st.size; i++) {
+				const SoYgdSeat *x = &st.seats[i];
+				if (x->kind == SO_YGD_CPU && open_cpu < 0)
+					open_cpu = i;
+				cpus += x->kind == SO_YGD_CPU && st.host != mine;	/* (our own room's old CPUs are opened below) */
+				if (x->kind != SO_YGD_HUMAN)
+					continue;
+				if (!x->picked || (x->ready_shown && !x->ready))
+					ready = 0;
+				if (i != mine) {
+					others++;
+					before += i < mine;
+					for (k = 0; k < nacks && strcmp(acks[k], x->id) != 0; k++)
+						;
+					if (k == nacks)
+						ready = 0;
+				}
+			}
+			if (others + cpus <= 1)
+				crowd_at = now;
+			if (others + cpus > 1 && (before > 1 || now - crowd_at > 5000)) {
+				/* (1.2.87) the Friends row's match is the game's own two-player one: whoever came third leaves at once,
+				 * the others when the room stays crowded, before it starts a match with more */
+				frd_leave();
+				fail(id, "The Wii plays Friends rooms with two players. This room has more.");
+				return FRD_OVER;
+			}
+			if (others)
+				alone_at = now;
+			else if (games && now - alone_at > 5000) {
+				frd_leave();
+				fail(id, "Your friend left the room");
+				return FRD_OVER;
+			} else if (!games && alone_ms && now - alone_at > alone_ms && !st.has_setup) {
+				frd_leave();
+				return FRD_OTHER;
+			}
+			if (mine < 0 && now - start > 20000) {
+				frd_leave();
+				fail(id, "Your friend's room is full");
+				return FRD_OVER;
+			}
+			if (mine >= 0) {
+				const SoYgdSeat *s = &st.seats[mine];
+				if (hello_seat != mine && so_ygd_hello(out, sizeof(out), settings) > 0) {
+					ws_send(out);
+					hello_seat = mine;
+					so_log("yg: room: seat %d; hello sent", mine + 1);
+				}
+				if (!waiting && !st.has_setup && (!s->picked || s->ch != s_p.pick_ch || s->color != s_p.pick_color) && now - pick_at >= 1500) {
+					if (so_ygd_pick(out, sizeof(out), mine, s_p.pick_ch, s_p.pick_color, s->picked ? s->team : 0) > 0)
+						ws_send(out);
+					pick_at = now;
+				}
+				if (st.host == mine && !st.has_setup) {
+					/* this Wii has the room: its rules, its item settings, then the start once everyone picked */
+					if (strcmp(shown, a.me) != 0) {
+						strlcpy(shown, a.me, sizeof(shown));
+						so_ygf_rules_default(&rules);
+						nacks = 0;
+						so_log("yg: room: this Wii is the host");
+					}
+					if (rules_at == 0 || now - rules_at >= FRD_RULES_MS) {
+						if (so_ygf_rules_x(out, sizeof(out), &rules, me_id) > 0)
+							ws_send(out);
+						rules_at = now ? now : 1;
+					}
+					if (fix_rev != st.rev && (!st.friends_rules || strcmp(st.mode, "ffa") != 0)) {
+						if (so_ygf_rules(out, sizeof(out), st.rev) > 0)
+							ws_send(out);
+						fix_rev = st.rev;
+					} else if (fix_rev != st.rev && open_cpu >= 0) {
+						if (so_ygf_open_seat(out, sizeof(out), open_cpu, st.rev) > 0)
+							ws_send(out);
+						fix_rev = st.rev;
+					} else if (others == 1 && ready && open_cpu < 0 && st.friends_rules && strcmp(st.mode, "ffa") == 0 &&
+						   !waiting && (start_rev != st.rev || now - start_at >= 3000)) {
+						if (so_ygf_start(out, sizeof(out), st.rev) > 0)
+							ws_send(out);
+						start_rev = st.rev;
+						start_at = now;
+						so_log("yg: room: everyone picked: start (rev %ld)", st.rev);
+					}
+				} else if (st.host != mine && shown[0]) {
+					shown[0] = '\0';	/* the host moved: their settings count now */
+					memset(&rules, 0, sizeof(rules));
+				}
+			}
+		}
+		if (planned && !published) {
+			int have = 0;
+			for (k = 0; k < peer.count; k++) {
+				int j;
+				for (j = 0; j < ncand && !peer.cands[k].token; j++)
+					if (strcmp(cand[j].from, peer.others[k].conn) == 0) {
+						peer.cands[k] = cand[j];
+						owe |= 1 << k;
+					}
+				have += peer.cands[k].token != 0;
+			}
+			if (have == peer.count && !all_at)
+				all_at = now ? now : 1;
+		}
+		if (planned && (owe || ((!all_at || now - all_at < 3000) && now - cand_at >= CAND_EVERY_MS))) {
+			int every = (!all_at || now - all_at < 3000) && now - cand_at >= CAND_EVERY_MS;
+			for (k = 0; k < peer.count; k++)
+				if ((every || (owe & (1 << k))) &&
+				    so_yg_cand_msg(out, sizeof(out), peer.others[k].conn, s_compat, "", peer.my_slot == 0 ? s_p.match : "", s_p.lan,
+						s_p.ext, s_p.token) > 0)
+					ws_send(out);
+			if (every)
+				cand_at = now;
+			owe = 0;
+		}
+		if (planned && !published && all_at) {
+			published = 1;
+			s_friends_over = 0;
+			peer.my_token = s_p.token;
+			strlcpy(peer.my_name, s_name, sizeof(peer.my_name));
+			strlcpy(peer.match, s_p.match, sizeof(peer.match));
+			for (k = 0; k < peer.count; k++)
+				if (peer.others[k].slot == 0)
+					strlcpy(peer.match, peer.cands[k].match, sizeof(peer.match));
+			peer.them = peer.others[0];
+			peer.peer = peer.cands[0];
+			so_log("yg: room: every player's address is here (we are port %d)", peer.my_slot + 1);
+			publish_peer(id, &peer);
+		}
+		if (planned && !published && now - planned_at > CAND_WAIT_MS) {
+			frd_leave();
+			fail(id, "Your friend's game did not answer");
+			return FRD_OVER;
+		}
+		if (published && s_friends_end && !finished) {
+			finished = 1;
+			if (so_ygf_finish(out, sizeof(out), &peer.plan, s_friends_end - 2) > 0) {
+				ws_send(out);
+				so_log("yg: room: the match's result sent (%s)", s_friends_end >= 2 ? "a winner" : "void");
+			}
+		}
+		so_mutex_lock(&s_lock);
+		if (s_report_pending) {
+			strlcpy(out, s_report, sizeof(out));
+			s_report_pending = 0;
+		} else {
+			out[0] = '\0';
+		}
+		so_mutex_unlock(&s_lock);
+		if (out[0])
+			ws_send(out);
+		if (s_relay_want && !agree_until) {
+			char ok[128];
+			so_snprintf(ok, sizeof(ok), "{\"t\":\"msg\",\"d\":{\"kind\":\"mu-relay-ok\",\"v\":1,\"compat\":\"%s\"}}", s_compat);
+			ws_send(ok);
+			agree_until = now + RELAY_AGREE_MS;
+			so_log("yg: room: own UDP failed: asking for the room relay");
+		}
+		if (agree_until && s_relay_state == 0) {
+			if (peer.count && s_relay_agreed == (1 << peer.count) - 1) {
+				s_peer_relay_ok = 1;
+				so_socket_set_relay(relay_send);
+				s_relay_state = 1;
+				so_log("yg: room: this match uses the room relay");
+			} else if ((s32)(now - agree_until) > 0) {
+				s_relay_state = -1;
+			}
+		}
+		if (s_relay_state == 1 && now - flush_at >= RELAY_FLUSH_MS) {
+			relay_flush();
+			flush_at = now;
+		}
+		if (now - ping_at >= ROOM_PING_MS) {
+			ws_ping();
+			ping_at = now;
+		}
+	}
+	if (s_relay_state == 1)
+		so_socket_set_relay(NULL);
+	/* the result may still be owed: the game stopped the search the moment its match ended */
+	if (published && s_friends_end && !finished && so_ygf_finish(out, sizeof(out), &peer.plan, s_friends_end - 2) > 0)
+		ws_send(out);
+	frd_leave();
+	return FRD_OVER;
+}
+
+static void frd_session(u32 id)
+{
+	static char theirs[SO_YGF_ROOMS][13], ours[SO_YGF_ROOMS][13];
+	const char *version = s_stand_in ? s_copy_version : s_p.version;
+	char settings[24];
+	SoYgdTicket tk;
+	int own = 0, lower = 0, res, i, drops = 0, shared = 0, locked = 0, form = 0;
+	char room[13] = "", pass[12];
+	memset(&tk, 0, sizeof(tk));
+	tk.slug = s_p.slug;
+	tk.build = s_build;
+	tk.player_id = s_p.player_id;
+	tk.name = s_name;
+	tk.version = version;
+	tk.stand_in = s_stand_in;
+	tk.guest = s_p.guest;
+	so_ygd_settings_digest(SO_YGD_KEY, settings);
+	if (!so_ygf_rooms(theirs, s_p.direct, version)) {
+		fail(id, "Type your friend's YouGame code, like ABCD#123");
+		return;
+	}
+	if (!s_code[0] && !s_p.guest)
+		who(id);	/* (a sign-in saved before the code was) */
+	if (s_code[0] && so_ygf_rooms(ours, s_code, version)) {
+		if (strcmp(ours[0], theirs[0]) == 0) {
+			fail(id, "That is your own code. Type your friend's.");
+			return;
+		}
+		lower = strcmp(s_code, s_p.direct) < 0;
+	}
+	set_state(id, SO_YGWS_QUEUED);
+	s_wants_pass[0] = '\0';
+	while (!stopped(id)) {
+		char (*list)[13] = own ? ours : theirs;
+		res = 1;
+		pass[0] = '\0';
+		if (!own && !shared) {
+			shared = frd_find(id, &tk, theirs[0], room, &locked);
+			form = 0;
+			if (stopped(id))
+				return;
+		}
+		if (!own && shared) {
+			if (locked)
+				frd_pass(form, pass);
+			res = frd_open(id, &tk, room, pass);
+			if (res == 1)
+				shared = 0;	/* that room is gone: their own one */
+		}
+		for (i = 0; i < SO_YGF_ROOMS && res == 1 && !stopped(id); i++) {
+			res = frd_open(id, &tk, list[i], "");
+			if (res == FRD_LOCKED)
+				res = 1;	/* an old password on that code: the next one, as Melee Unlocked does */
+		}
+		if (res < 0 || stopped(id)) {
+			if (res == 0)
+				frd_leave();
+			return;
+		}
+		if (res == 1) {
+			if (own) {	/* our own can't be held: wait in the friend's */
+				own = 0;
+				lower = 0;
+				continue;
+			}
+			fail(id, "Your friend's room refused the Wii. It may be full or have a password.");
+			return;
+		}
+		if (res == 0) {
+			so_log("yg: room: in %s room (%s)", own ? "our own" : "the friend's", s_room);
+			res = frd_room(id, own ? FRD_OWN_MS : shared ? 0 : lower ? FRD_ALONE_MS : FRD_LOOK_MS, settings);
+		}
+		if (res == FRD_LOCKED && !own) {
+			/* the next spelling of the password, or ask for one */
+			char next[12];
+			shared = locked = 1;
+			strlcpy(room, s_room, sizeof(room));
+			if (s_p.pass[0] && ((!form && !pass[0]) || frd_pass(++form, next) || frd_pass(++form, next)))
+				continue;
+			strlcpy(s_wants_pass, s_p.direct, sizeof(s_wants_pass));
+			fail(id, s_p.pass[0] ? "That password didn't work. Search again to type it once more."
+					     : "This room has a password. Search again and type the password instead of the code.");
+			return;
+		}
+		if (res == FRD_OVER)
+			return;
+		if (res == FRD_OTHER)
+			own = lower && !own;	/* (the higher code stays in the friend's: it only looks for a public room again) */
+		else if (++drops > 20) {
+			fail(id, "Lost the connection to your friend's room");
+			return;
+		} else
+			nap(id, 1000);
+	}
+}
+
 static void run_session(u32 id)
 {
 	set_state(id, SO_YGWS_CONNECTING);
@@ -2020,6 +2600,10 @@ static void run_session(u32 id)
 		return;
 	if (s_p.doubles) {
 		dbl_session(id);
+		return;
+	}
+	if (s_p.friends) {
+		frd_session(id);
 		return;
 	}
 	if (get_ticket(id, s_p.room, s_p.direct) < 0 || stopped(id))

@@ -83,6 +83,7 @@ typedef struct {
 	SoYgdSeat seats[SO_YGD_SEATS];
 	char mode[16];
 	int doubles_rules;	/* rules == lobby::doubles_rules() */
+	int friends_rules;	/* rules == lobby::Rules{} (a Friends room's own: stock, 4 stocks, 8 minutes, no teams) */
 	int searching;
 	char error[64];
 	int has_setup;
@@ -160,7 +161,65 @@ typedef struct {
 	} port[SO_YGD_PORTS];
 	u64 digest;	/* lobby::setup_digest: the frozen setup (mode, seats, seed, selections, stage) and the ports */
 	u64 inputs;	/* lobby::inputs_hash: the match id */
+	/* a Friends room's match (so_ygf_setup): the setup's own rules, and the host's item settings (rules_x) */
+	int friends;
+	int teams, friendly_fire, time, stocks, minutes, pause;
+	u8 rules_x[11];
+	int controls;	/* the room's rules are personal (rules_x[10] 0x40): the control options are exchanged */
 } SoYgdPlan;
+
+/* ---- Friends rooms (yougame_friends_room_contract.h, yougame_lobby.h, yougame_lobby_setup.h) ---- */
+#define SO_YGF_ROOMS 5
+/* The rooms a player code names, in the order Melee Unlocked tries them: home_room, then admission_copies for
+ * the build version it plays as. Returns how many (0: no code). */
+int so_ygf_rooms(char out[SO_YGF_ROOMS][13], const char *code, const char *version);
+/* lobby_v2_ticket: the ticket for one of them (mode "ffa") */
+int so_ygf_ticket_body(char *out, int size, const SoYgdTicket *t, const char *room);
+int so_ygf_rules(char *out, int size, long rev);	/* rules_frame(Rules{}, rev, "ffa") */
+int so_ygf_open_seat(char *out, int size, int seat, long rev);
+int so_ygf_start(char *out, int size, long rev);	/* start_frame(0, rev, 0): a random stage */
+int so_ygf_leave(char *out, int size);
+int so_ygf_unpick(char *out, int size, int seat);
+/* The players' shared world ("player-mains", launcher_room_sharing.h): where a player's public or password room is. */
+int so_ygf_world_body(char *out, int size, const SoYgdTicket *t);
+typedef struct {
+	char code[24], home[13];	/* who is looked for: the player code, their own room's code */
+	char buf[768];
+	u32 len;
+	char user[40];	/* the player's YouGame name, from code:<user> */
+	struct {
+		char user[40], room[13];
+		long at;
+	} pub[48];	/* lobby:<user>: public rooms on YouGame's list */
+	int npub;
+	char open_room[13], lock_room[13];
+	long open_at, lock_at, newest;
+} SoYgfWorld;
+void so_ygf_world_init(SoYgfWorld *w, const char *code, const char *home);
+void so_ygf_world_feed(void *w, const char *data, u32 n);
+/* 1 with the room (locked: it has a password), 0 when they share none */
+int so_ygf_world_room(const SoYgfWorld *w, char room[13], int *locked);
+typedef struct {
+	int have;
+	long rev;
+	u8 x[11];
+	int pros;	/* a pro sits on a CPU door */
+} SoYgfRules;
+/* the host's own settings: no items, 1.0 damage, a single game, no personal controls */
+void so_ygf_rules_default(SoYgfRules *r);
+int so_ygf_rules_x(char *out, int size, const SoYgfRules *r, const char *me_id);
+int so_ygf_rules_ack(char *out, int size, const SoYgfRules *r, const char *me_id);
+/* a "mu-rules-x" from the host's connection, whose seat is host_id: 1 with *r filled, else 0 */
+int so_ygf_take_rules_x(const SoJson *frame, const char *host_conn, const char *host_id, SoYgfRules *r);
+/* a "mu-rules-x-ack" for revision `rev`: 1 with the sender's connection and id */
+int so_ygf_take_ack(const SoJson *frame, long rev, char *from, int from_size, char *id, int id_size);
+/* why this Wii can't play a room's settings, or NULL */
+const char *so_ygf_rules_refused(const SoYgfRules *r);
+/* the room's setup frame -> the match every machine plays (lobby::plan, setup_digest); < 0 with out->why */
+int so_ygf_setup(const SoJson *frame, const SoYgdAgree *a, const char *me_id, const char *settings, const SoYgfRules *r,
+	SoYgdPlan *out);
+/* finish_report for a match of two: winner a port, or -1 (void). < 0 when there is none to send */
+int so_ygf_finish(char *out, int size, const SoYgdPlan *p, int winner);
 
 /* SelectionAgreement::build then lobby::plan for Doubles: `me` this player's
  * room id, `settings` this game's settings digest, `match` 1 when the room's

@@ -213,6 +213,8 @@ static struct {
     u32 max_capture_us, max_load_us, max_capture_kb, max_load_kb;
 } s_stats;
 
+static u32 s_capture_us;	/* a savestate, on average (so_exi.c) */
+
 /* Big savestates and loads, logged as they come (a game that stops leaves
  * no end-of-game line): from 2 MB or 15 ms, each one bigger or longer than
  * the last logged, up to 32 a game */
@@ -767,6 +769,11 @@ int so_rollback_enabled(void)
 }
 
 /* This game's savestates are set up (so_rollback_start_game) */
+u32 so_rollback_capture_us(void)
+{
+    return s_capture_us ? s_capture_us : 3000;
+}
+
 int so_rollback_active(void)
 {
     return s_ready;
@@ -1455,6 +1462,18 @@ static int ready_inner(s32 frame, s32 finalized, int remotes)
             s_skipping = 1;
         }
     }
+    if (!s_skipping && frame >= 60 && frame % SYNC_INTERVAL == 0) {
+        int so_exi_should_align(void) __attribute__((weak));
+        static s32 s_aligned;
+        if (frame < s_aligned) {
+            s_aligned = 0;
+        }
+        if (so_exi_should_align != NULL && (s_aligned == 0 || frame - s_aligned >= 300) && so_exi_should_align()) {
+            s_aligned = frame;
+            s_skip_left = 1;
+            s_skipping = 1;
+        }
+    }
     if (s_skip_left > 0) {
         s_skip_left--;
         s_stats.skips++;
@@ -1574,6 +1593,11 @@ static void test_slow(u32 us)
             next += 500;
         }
     }
+}
+
+void so_rollback_test_work(void)
+{
+    test_slow(so_client_config()->test_work_us);
 }
 
 void melee_wii_copy_chained(void* dst, const void* src, const void* next);
@@ -1763,6 +1787,7 @@ void so_savestate_capture(s32 frame)
     s_sum.copy_us += (u32) (t_copy - t_scan);
     s_sum.clear_us += (u32) (t_clear - t_copy);
     s_sum.total_us += took;
+    s_capture_us = s_capture_us ? s_capture_us + ((s32) took - (s32) s_capture_us) / 8 : took;
     if (took > s_stats.max_capture_us) {
         s_stats.max_capture_us = took;
         s_stats.scan_us = (u32) (t_scan - t);

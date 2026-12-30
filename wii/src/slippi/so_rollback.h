@@ -8,6 +8,7 @@
 void so_rollback_set(int on);
 int so_rollback_enabled(void);
 int so_rollback_active(void);
+u32 so_rollback_capture_us(void);	/* a savestate, on average */
 u32 so_rollback_loads(void);
 void so_mem2_checkpoint(const char* when);
 void so_rollback_heartbeat(s32 frame);

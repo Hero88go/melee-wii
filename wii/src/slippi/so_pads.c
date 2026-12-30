@@ -171,6 +171,11 @@ void so_ack_timers_push(SoAckTimers *t, s32 frame, u64 sent_us)
 	t->count++;
 }
 
+s32 so_ack_timers_oldest(const SoAckTimers *t)
+{
+	return t->count > 0 ? t->frame[t->head] : -1;
+}
+
 s64 so_ack_timers_ack(SoAckTimers *t, s32 frame, u64 now_us)
 {
 	u64 sent;

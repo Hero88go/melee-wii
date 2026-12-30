@@ -120,6 +120,13 @@ typedef struct {
 	u8 rumble;	/* controller rumble in online play (default on; rumble.txt, the
 		 * launcher's setting, wins over config.ini) */
 	u8 test_drop_pct;	/* tests: drop this share of outgoing pad packets */
+	u8 pad_copies;	/* pad packets twice, with a Melee Unlocked opponent that does so too (so_netplay.c) */
+	u8 test_rx_drop_pct;	/* tests: pad packets received and thrown away */
+	u8 input_hold;	/* wait for the opponent's input inside a frame's own refresh rather than guess at once (so_exi.c) */
+	u16 test_late_us;	/* tests: each opponent's input comes this long after its frame's refresh (so_exi.c) */
+	u16 test_work_us;	/* tests: each frame takes this much longer (a console's times in Dolphin) */
+	u16 test_lead_us;	/* tests: this side counts as this far ahead (so_exi.c) */
+	u8 test_spike_frames;	/* tests: a lag spike this long every 3 s (so_exi.c) */
 	u16 test_rx_delay_ms;	/* tests: hold each datagram received this long (latency) */
 	u16 test_rx_stall_ms;	/* tests: every 3 s, hold what comes this long, then all at once (a lag spike) */
 	u16 test_stage;	/* tests: the stage this side picks (its id; 0: as the game picks) */

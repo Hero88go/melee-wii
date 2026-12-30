@@ -29,6 +29,7 @@
 #define SO_MU_CAPS2_LAYOUT 0x80
 #define SO_MU_CAPS4_VOICE 0x02
 #define SO_MU_CAPS4_CHAT 0x40
+#define SO_MU_CAPS5_PAD_COPIES 0x40	/* caps5: takes each pad packet twice, and sends its own twice to a peer that set it */
 
 /* Ranked's rules digest (yougame_ranked_rules.h vanilla(), branch_digest:
  * YOUGAME_RANKED_BRANCH ON in Melee Unlocked's releases); its first 8 digits

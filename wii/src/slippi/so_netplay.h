@@ -85,6 +85,7 @@ typedef struct {
 	u32 suggestions_sent;	/* this Wii's own (Early inputs), as 3.7.0's mid inputs */
 	u32 early_sent;	/* as Melee Unlocked's early inputs (0xE1) */
 	u32 test_dropped;
+	u32 pad_copies_sent;	/* second copies of pad packets */
 } SoNpStats;
 
 int so_np_init(void);
@@ -129,6 +130,8 @@ void so_np_send_pads(void);
 /* Lockstep access to an opponent's pads. */
 int so_np_remote_pad(int remote, s32 frame, u8 *out);
 s32 so_np_remote_head_frame(int remote);
+s32 so_np_remote_arrival(int remote, u32 *us);
+void so_np_log_arrivals(void);	/* at a game's end: the opponents' inputs that were lost on the way or late */
 void so_np_remote_checksum(int remote, s32 *frame, u32 *checksum);
 
 /* How far we run ahead of the slowest opponent (CalcTimeOffsetUs). */

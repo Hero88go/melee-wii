@@ -52,6 +52,8 @@ static u8* s_ring;
 static volatile u64 s_write;      /* bytes ever written */
 static volatile u64 s_game_base;  /* where the current (or last) game starts */
 static volatile int s_in_game;
+static u16 s_wsizes[256]; /* the recorded game's payload sizes, from its 0x35 */
+static u32 s_carry;       /* bytes of the last event still to come in the next write */
 
 /* The connected client */
 static s32 s_server = -1, s_client = -1, s_beacon = -1;
@@ -98,12 +100,30 @@ void so_console_data(const u8* data, u32 len)
     } else {
         memcpy(s_ring + at, data, len);
     }
-    if (data[0] == CMD_PAYLOADS) {
+    /* an event may straddle writes (so_replay.c): the bytes that finish one are not a command */
+    if (s_carry == 0 && data[0] == CMD_PAYLOADS && len >= 2) {
+        u32 table = data[1];
+        memset(s_wsizes, 0, sizeof(s_wsizes));
+        for (u32 i = 0; i + 3 < table && 4 + i < len; i += 3) {
+            s_wsizes[data[2 + i]] = (u16) ((data[3 + i] << 8) | data[4 + i]);
+        }
+        s_wsizes[CMD_PAYLOADS] = (u16) table;
         s_game_base = s_write;
         s_in_game = 1;
-    } else if (data[0] == CMD_GAME_END) {
-        s_in_game = 0;
     }
+    at = s_carry;
+    while (at < len) {
+        u8 cmd = data[at];
+        if (cmd == CMD_GAME_END) {
+            s_in_game = 0;
+        }
+        if (s_wsizes[cmd] == 0) {
+            at = len; /* no event we know: the next write starts one */
+            break;
+        }
+        at += 1 + s_wsizes[cmd];
+    }
+    s_carry = at - len;
     s_write += len;
 }
 
@@ -136,9 +156,15 @@ static void ubj_u8(Ubj* u, u8 v)
     *u->p++ = v;
 }
 
+/* Small counts are int8 ('i'), as Slippi Nintendont's: Slippi Launcher tells a console from an old relay by the first
+ * message's exact bytes, {i\4typeU\1. With 'U' there it said "connected", took every message for raw replay data and
+ * waited for a game for good (all versions up to 1.2.87). */
 static void ubj_count(Ubj* u, u32 n)
 {
-    if (n < 256) {
+    if (n < 128) {
+        ubj_u8(u, 'i');
+        ubj_u8(u, (u8) n);
+    } else if (n < 256) {
         ubj_u8(u, 'U');
         ubj_u8(u, (u8) n);
     } else if (n < 32768) {

@@ -1033,7 +1033,7 @@ static const char* const STAGES[] = { "Off", "Pok\xC3\xA9mon Stadium", "All" };
 static const char* const GAMEPLAY[] = { "Off", "Ledge grab limit", "Wobbling limit", "Both" };
 static const char* const BUTTONS[REMAP_VALUES] = { "A", "B", "X", "Y", "Z", "L", "R", "D-pad Up", "Nothing" };
 static const char* const REMAP_PORT[] = { "All", "Port 1", "Port 2", "Port 3", "Port 4" };
-static const char* const SCREEN[] = { "4:3", "Widescreen 16:9", "16:9, 4:3 inside", "Auto" };
+static const char* const SCREEN[] = { "Original 73:60", "Widescreen 16:9", "16:9, 4:3 inside", "Auto" };
 
 static void settings_rows(LauncherSettings* s)
 {
@@ -1093,7 +1093,7 @@ static void settings_rows(LauncherSettings* s)
         { NULL, "Frozen stages", STAGES, 3, &s->stages, "No stage transformations or hazards." },
         { NULL, "Gameplay", GAMEPLAY, 4, &s->gameplay, "Ledge grab and wobbling limits." },
         { NULL, "Screen", SCREEN, 4, &s->screen,
-          "Widescreen. Auto follows Wii Settings." },
+          "Auto follows Wii Settings. On a 4:3 TV, pick Original." },
         { NULL, "Safety", ON_OFF, 2, &s->safety, "Slippi's safety codes." },
         { NULL, "Cheats", ON_OFF, 2, &s->cheats,
           "Your Gecko codes: /apps/melee-unlocked/codes/GALE01.gct." },

@@ -49,6 +49,81 @@ const FrameSample* melee_frame_miss(unsigned i)
 }
 
 static VIRetraceCallback s_pre_retrace;
+static VIRetraceCallback s_post_retrace;
+
+static u32 tick_now(void)
+{
+    u32 now;
+    __asm__ volatile("mftb %0" : "=r"(now));
+    return now;
+}
+static u32 tick_us(u32 ticks)
+{
+    return (u32) ((u64) ticks * 4 / 243);
+}
+
+/* The time since the last refresh began */
+static volatile u32 s_retrace_tick;
+u32 melee_wii_us_since_retrace(void)
+{
+    return tick_us(tick_now() - s_retrace_tick);
+}
+
+/* What a frame takes from its inputs to the GPU being done with its picture, us: what nine frames in
+ * ten stay under (up 180 us for one over it, down 20 for one under it; two much longer ones in a row: half the way at once) so_exi.c waits for an input only while this still fits before the refresh. The
+ * game's own callback (HSD_VIData.drawdone.cb, which the savestates leave alone) is called first, as ever. */
+#define VIDATA_DRAWDONE_CB (*(void (* volatile*)(int)) (0x804C1D80u + 0x1E8))
+static void (*s_drawdone_cb)(int);
+static volatile u32 s_inputs_tick, s_work_us[2]; /* [1]: one that goes back a frame first */
+static volatile int s_inputs_open; /* 1: a plain frame, 2: a rollback's */
+static volatile u32 s_inputs_less; /* of its time, a guess's savestate's */
+static volatile u32 s_inputs_loads;
+static u8 s_work_long[2]; /* the last one was much longer */
+u32 so_rollback_loads(void) __attribute__((weak));
+u16 melee_wii_work_hist[2][20];
+static void picture_done(int idx)
+{
+    if (s_drawdone_cb != NULL) {
+        s_drawdone_cb(idx);
+    }
+    if (s_inputs_open) {
+        u32 us = tick_us(tick_now() - s_inputs_tick);
+        melee_wii_work_hist[0][us / 1000 > 19 ? 19 : us / 1000]++;
+        us = melee_wii_us_since_retrace();
+        melee_wii_work_hist[1][us / 1000 > 19 ? 19 : us / 1000]++;
+        us = tick_us(tick_now() - s_inputs_tick);
+        int back = so_rollback_loads != NULL ? so_rollback_loads() != s_inputs_loads : s_inputs_open - 1;
+        u32 work = s_work_us[back];
+        us = us > s_inputs_less ? us - s_inputs_less : 0;
+        if (us > 16683) {
+            us = 16683;
+        }
+        if (work == 0) {
+            work = us;
+        } else if (us > work) {
+            u32 over = us - work;
+            int was_long = s_work_long[back];
+            s_work_long[back] = over > 900;
+            work += over > 900 && was_long ? over / 2 : over > 180 ? 180 : over;
+        } else {
+            s_work_long[back] = 0;
+            work -= work - us > 20 ? 20 : work - us;
+        }
+        s_work_us[back] = work;
+        s_inputs_open = 0;
+    }
+}
+void melee_wii_inputs_taken(int rollback, u32 savestate_us)
+{
+    s_inputs_tick = tick_now();
+    s_inputs_less = savestate_us;
+    s_inputs_open = 1 + (rollback != 0);
+    s_inputs_loads = so_rollback_loads != NULL ? so_rollback_loads() : 0;
+}
+u32 melee_wii_frame_work_us(int rollback)
+{
+    return s_work_us[rollback != 0];
+}
 
 /* wii/src/gecko.c: the player's cheats, each frame (when there) */
 void melee_wii_gecko_frame(void) __attribute__((weak));
@@ -114,6 +189,13 @@ static void pre_retrace(u32 count)
 {
     (void) count;
     s_retrace_count++;
+    s_retrace_tick = tick_now();
+    {
+        void so_exi_refresh_begins(void) __attribute__((weak));
+        if (so_exi_refresh_begins != NULL) {
+            so_exi_refresh_begins();
+        }
+    }
     if (melee_pacing_active) {
         u32 now;
         __asm__ volatile("mftb %0" : "=r"(now));
@@ -149,6 +231,39 @@ static void pre_retrace(u32 count)
         s_pre_retrace(s_retrace_count);
     }
     retrace_end();
+}
+
+/* The game's own (HSD_VIPostRetraceCB) reads the controller: Slippi's lag reduction. (so_exi.c) That read put off, by
+ * Slippi's own flag for one during a rollback (PreventPadAlarmDuringRollback, which looks for this callback) */
+static void post_retrace(u32 count)
+{
+    int so_exi_defer_read(void) __attribute__((weak));
+    void so_exi_defer_failed(void) __attribute__((weak));
+    volatile u8* o = NULL;
+    if (s_post_retrace == NULL) {
+        return;
+    }
+    if (melee_pacing_active && so_exi_defer_read != NULL) {
+        u32 odb = *(volatile u32*) 0x804D6CBCu; /* (os_alarm.c ODB_POINTER) */
+        if (odb >= 0x80000000u && odb < 0x94000000u) {
+            o = (volatile u8*) odb;
+        }
+        if (o != NULL && (o[0xDF] != 0 || o[0xACD] != 0 || !so_exi_defer_read())) {
+            o = NULL;
+        }
+    }
+    if (o != NULL) {
+        o[0xDF] = 1; /* ODB_ROLLBACK_IS_ACTIVE */
+    }
+    s_post_retrace(count);
+    if (o != NULL) {
+        o[0xDF] = 0;
+        if (o[0xACD] == 0) { /* ODB_SHOULD_FORCE_PAD_RENEW: not skipped after all */
+            so_exi_defer_failed();
+        } else {
+            o[0xACD] = 0; /* asked for once the input is here (os_alarm.c): the frame loop makes the read the moment it sees this */
+        }
+    }
 }
 
 void VIInit(void)
@@ -197,6 +312,10 @@ static u32 tv_mode_for_wii(u32 tv_mode)
 void melee_wii_hud_paint(void* fb) __attribute__((weak));
 void melee_wii_hud_mode(int fb_width, int xfb_height) __attribute__((weak));
 
+/* A widescreen picture is on (launcher.c, the Screen setting). Without one the frame keeps its 640 pixels whatever Wii
+ * Settings say: stretched to 704, Melee's own 73:60 came out as 4:3. */
+int melee_wii_picture_wide;
+
 void VIConfigure(GXRenderModeObj* rm)
 {
     GXRenderModeObj mode = *rm;
@@ -204,7 +323,7 @@ void VIConfigure(GXRenderModeObj* rm)
         melee_wii_hud_mode(rm->fbWidth, rm->xfbHeight);
     }
     mode.viTVmode = tv_mode_for_wii(mode.viTVmode);
-    if (CONF_GetAspectRatio() == 1) {
+    if (melee_wii_picture_wide && CONF_GetAspectRatio() == 1) {
         mode.viWidth = 704;
         mode.viXOrigin = (720 - 704) / 2;
     }
@@ -237,6 +356,18 @@ void melee_wii_pacing_start(void)
     s_submit = (MatchCadence){0};
     s_vi = (MatchRetraces){0};
     melee_audio_cadence = (MatchCadence){0};
+    s_work_us[0] = s_work_us[1] = 0;
+    s_inputs_open = 0;
+#ifdef MELEE_ORIG_CODE
+    {
+        BOOL enabled = OSDisableInterrupts();
+        if (VIDATA_DRAWDONE_CB != picture_done) {
+            s_drawdone_cb = VIDATA_DRAWDONE_CB;
+            VIDATA_DRAWDONE_CB = picture_done;
+        }
+        OSRestoreInterrupts(enabled);
+    }
+#endif
     melee_pacing_active = 1;
 }
 
@@ -351,6 +482,10 @@ VIRetraceCallback VISetPreRetraceCallback(VIRetraceCallback cb)
 
 VIRetraceCallback VISetPostRetraceCallback(VIRetraceCallback cb)
 {
-    return (VIRetraceCallback) VIDEO_SetPostRetraceCallback(
-        (ogc_VIRetraceCallback) cb);
+    BOOL enabled = OSDisableInterrupts();
+    VIRetraceCallback old = s_post_retrace;
+    s_post_retrace = cb;
+    VIDEO_SetPostRetraceCallback(cb != NULL ? post_retrace : NULL);
+    OSRestoreInterrupts(enabled);
+    return old;
 }

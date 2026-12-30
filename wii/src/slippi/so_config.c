@@ -10,6 +10,8 @@
 void so_config_defaults(SoConfig *config)
 {
 	memset(config, 0, sizeof(*config));
+	config->input_hold = 1;
+	config->pad_copies = 1;
 	strlcpy(config->user_path, SO_USER_PATH, sizeof(config->user_path));
 	strlcpy(config->mm_host, SO_MM_HOST_DEFAULT, sizeof(config->mm_host));
 	strlcpy(config->yg_site, "https://yougame.co", sizeof(config->yg_site));
@@ -207,7 +209,14 @@ static int apply(SoConfig *c, const char *key, const char *value)
 	RANGED("chat", chat, 0, 1)
 	RANGED("rumble", rumble, 0, 1)
 	RANGED("test_drop_pct", test_drop_pct, 0, 90)
+	RANGED("input_hold", input_hold, 0, 1)
+	RANGED("pad_copies", pad_copies, 0, 1)
+	RANGED("test_rx_drop_pct", test_rx_drop_pct, 0, 90)
 	RANGED("test_rx_delay_ms", test_rx_delay_ms, 0, 500)
+	RANGED("test_late_us", test_late_us, 0, 16000)
+	RANGED("test_work_us", test_work_us, 0, 16000)
+	RANGED("test_lead_us", test_lead_us, 0, 40000)
+	RANGED("test_spike_frames", test_spike_frames, 0, 6)
 	RANGED("test_rx_stall_ms", test_rx_stall_ms, 0, 1000)
 	RANGED("test_stage", test_stage, 0, 0x3F)
 	RANGED("test_slow_save_us", test_slow_save_us, 0, 60000)

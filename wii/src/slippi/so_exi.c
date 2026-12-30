@@ -729,6 +729,298 @@ static void fill_remote_inputs(u8 *r, s32 frame, s32 finalized, int remotes)
 	r[RXB_NEXT_PAD_RNG_BITS] = so_entropy_byte();
 }
 
+/* vi.c */
+u32 melee_wii_us_since_retrace(void) __attribute__((weak));
+u32 melee_wii_frame_work_us(int rollback) __attribute__((weak));
+void melee_wii_inputs_taken(int rollback, u32 savestate_us) __attribute__((weak));
+#define HOLD_MARGIN_US 600	/* kept free before the refresh */
+#define HOLD_MAX_US 6000
+static struct {
+	s32 guess;	/* the last frame answered with a guess */
+	u32 tries, got, late, undue, full, far, busy, two, deep, missed, us, longest;
+} s_hold;
+
+/* The opponent's next input is a moment away and there is time before the refresh its picture is due at: the refresh's
+ * controller read (which asks for that input) is put off until the input is here, by Slippi's own means for a read
+ * during a rollback (PreventPadAlarmDuringRollback skips it and asks the frame loop for one, ForceEngineOnRollback
+ * makes it there). Two consoles' frames are out of step by up to half a frame for a whole game, so an input can come a
+ * moment after each frame began, at any ping: each change of the opponent's was then a wrong guess and a rollback. The
+ * picture is shown at the same refresh; the own controller is read later in it, so newer. (Never waited for in the read itself: that is an interrupt's, and nothing arrives.) */
+static volatile int s_loop_idle;	/* the frame loop waits for a controller read */
+static volatile u32 s_defer_until;	/* us after the refresh; 0: none */
+static s32 s_defer_frame;
+
+/* Tests: test_late_us. The frame a refresh is for */
+static volatile s32 s_test_frame;
+static volatile s32 s_test_held;	/* us, by the frames held (test_lead_us) */
+static u32 test_late_now(void)
+{
+	s32 late = (s32)so_client_config()->test_late_us - s_test_held;
+	return late > 0 ? (u32)late : 0;
+}
+static volatile int s_test_again;
+/* How long after its own frame's refresh the opponent's input comes (negative: before it): the last ones, and for the
+ * log on average and how far from it most are */
+#define DUES 16
+static volatile s32 s_dues[DUES];
+static volatile u32 s_due_n;
+static volatile s32 s_due_us, s_due_dev;
+static int dues_within(s32 us)
+{
+	int i, n = 0;
+	for (i = 0; i < DUES; i++)
+		n += s_dues[i] <= us;
+	return n;
+}
+static s32 s_refresh_frame;
+static s32 heads_unlocked(void);
+static volatile s32 s_low_now, s_low_before;	/* the newest input of the opponent furthest behind, this refresh and the last */
+static void measure_due(s32 frame)
+{
+	u32 now = (u32)so_time_us(), at, late_test = test_late_now();
+	s32 worst = -100000, d;
+	int i;
+	if (frame < 30) {	/* a game begins */
+		s_due_us = s_due_dev = 0;
+		s_due_n = 0;
+		s_test_held = 0;
+	}
+	if (frame == s_refresh_frame || frame < 30) {
+		s_refresh_frame = frame;
+		return;
+	}
+	s_refresh_frame = frame;
+	for (i = 0; i < so_np_remote_count(); i++) {
+		s32 head, late;
+		if (!so_np_player_active(so_np_remote_player_idx(i)))
+			continue;
+		head = so_np_remote_arrival(i, &at);
+		late = (s32)(at - now) + (frame - head) * 16683;
+		if (late > worst)
+			worst = late;
+	}
+	if (late_test && worst < (s32)late_test)
+		worst = (s32)(late_test + (u32)(frame - 1) * 7919u % 1000u);
+	if (so_client_config()->test_spike_frames && frame > 180 && (frame - 1) % 180 < so_client_config()->test_spike_frames)
+		worst = (so_client_config()->test_spike_frames - (frame - 1) % 180) * 16683;
+	if (worst < -20000)
+		worst = -20000;
+	if (worst > 40000)
+		worst = 40000;
+	d = worst - s_due_us;
+	s_due_us += d / 4;
+	s_due_dev += ((d < 0 ? -d : d) - s_due_dev) / 4;
+	s_dues[s_due_n % DUES] = worst;
+	s_due_n++;
+}
+
+void so_exi_refresh_begins(void)
+{
+	if (!so_rollback_active())
+		return;
+	measure_due(x.last_frame + 1);
+	/* (the same frame at a second refresh, after a skipped read or a pause: its input has long come) */
+	s_test_again = x.last_frame + 1 == s_test_frame;
+	s_test_frame = x.last_frame + 1;
+	s_low_before = s_low_now;
+	s_low_now = heads_unlocked();
+}
+s32 so_exi_test_head(s32 head)
+{
+	u32 late = test_late_now();
+	s32 last = s_test_frame, spike = so_client_config()->test_spike_frames;
+	if (spike && last >= 180 && x.last_frame >= 60 && last % 180 < spike) {
+		last -= last % 180 + 1;
+		return head < last ? head : last;
+	}
+	if (late == 0 || last < 60 || x.last_frame < 60 || !melee_wii_us_since_retrace)
+		return head;
+	late += (u32)last * 7919u % 1000u;	/* (up to 1 ms of jitter) */
+	if (!s_test_again && melee_wii_us_since_retrace() < late)
+		last--;
+	return head < last ? head : last;
+}
+
+static s32 heads_unlocked(void)
+{
+	s32 low = 0x7FFFFFFF;
+	int i;
+	for (i = 0; i < so_np_remote_count(); i++) {
+		s32 head = so_np_remote_head_frame(i);
+		if (so_np_player_active(so_np_remote_player_idx(i)) && head < low)
+			low = head;
+	}
+	return low;
+}
+
+/* Was the guess for the frame before this one wrong: this one goes back first? */
+static int guess_was_wrong(s32 frame)
+{
+	int i;
+	if (s_hold.guess != frame - 1)
+		return 0;
+	for (i = 0; i < so_np_remote_count(); i++) {
+		u8 now[PAD_FULL_SIZE], before[PAD_FULL_SIZE];
+		if (so_np_remote_head_frame(i) < frame - 1)
+			continue;
+		so_np_remote_pad(i, frame - 1, now);
+		so_np_remote_pad(i, frame - 2, before);
+		if (memcmp(now, before, 8) != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* vi.c, before a refresh's controller read (an interrupt: no lock, no wait): 1 when its controller read is to be put off */
+int so_exi_defer_read(void)
+{
+	s32 frame = x.last_frame + 1;
+	u32 work, left;
+	int wrong;
+	s32 room;
+	if (s_defer_until != 0) {	/* the last one was never made (the frame loop left): this refresh makes its own */
+		s_defer_until = 0;
+		return 0;
+	}
+	if (!so_client_config()->input_hold || !so_rollback_active() || frame < 60 || so_np_status() != SO_NP_CONNECTED ||
+	    heads_unlocked() >= frame)
+		return 0;
+	if (heads_unlocked() != frame - 1) {
+		s_hold.two++;
+		return 0;
+	}
+	if (s_low_before < frame - 2) {
+		s_hold.deep++;	/* more than one input was missing until just now: several frames to play again, no time to wait */
+		return 0;
+	}
+	if (!s_loop_idle)	/* the last frame is still being drawn: this one's read is made after it */
+		s_hold.busy++;
+	/* (A wrong guess before: this frame goes back first. Without a wait here it guesses again, and so on for as long as
+	 * the opponent's stick moves.) */
+	wrong = guess_was_wrong(frame);
+	work = melee_wii_frame_work_us(wrong);
+	if (!work)
+		work = wrong ? 16683 : 12000;
+	if (work + HOLD_MARGIN_US + 300 >= 16683) {
+		s_hold.full++;
+		return 0;
+	}
+	left = 16683 - HOLD_MARGIN_US - work;
+	/* What this side's input is then later by is the opponent's to spare only while the round trip is shorter than both
+	 * delays: beyond, the wrong guess would only move to their side. */
+	room = 2 * (s32)so_client_config()->delay * 16683 - (s32)so_np_max_ping_us() - 1000;
+	if (room < 300) {
+		s_hold.far++;
+		return 0;
+	}
+	if (left > (u32)room)
+		left = (u32)room;
+	if (left > HOLD_MAX_US)
+		left = HOLD_MAX_US;
+	{
+		/* Only when most of the last ones came in time (one late one does not stop it). Not here at the end, it costs a
+		 * guess, and the savestate a guess needs: the time for that stays free too, unless some of the last ones came
+		 * just then. */
+		s32 safe = (s32)left - (s32)so_rollback_capture_us();
+		int most = dues_within((s32)left - 100);
+		if (s_due_n < DUES || most < DUES * 5 / 8) {
+			s_hold.undue++;
+			return 0;
+		}
+		s32 last = -20000, i;	/* the latest of the last ones that a wait would have got */
+		for (i = 0; i < DUES; i++)
+			if (s_dues[i] <= (s32)left - 100 && s_dues[i] > last)
+				last = s_dues[i];
+		if (safe >= 300 && most == dues_within(safe - 100))
+			last = last + 3000 < safe ? last + 3000 : safe;
+		else if (last + 700 > safe)
+			last += 700;	/* one still missing then is stuck in a lag spike, and the time is needed for its guess */
+		else
+			last = safe;
+		if (last < 300) {
+			s_hold.undue++;
+			return 0;
+		}
+		if (last < (s32)left)
+			left = (u32)last;
+	}
+	s_defer_until = left;
+	s_defer_frame = frame;
+	return 1;
+}
+/* so_rollback.c, every 30 frames: 1 when one frame held here puts both sides in time. Most inputs come later than a
+ * wait surely covers, and the opponent gets ours early enough to take a frame's worth. (Lateness here = lead + half the
+ * round trip - delay; there = half the round trip - delay - lead.) */
+static s32 s_ahead_at;	/* the frame of the last check that found so */
+int so_exi_should_align(void)
+{
+	s32 lead = so_np_time_offset_us(), half = (s32)so_np_max_ping_us() / 2;
+	s32 delay = (s32)so_client_config()->delay * 16683, work = melee_wii_frame_work_us ? (s32)melee_wii_frame_work_us(0) : 0;
+	s32 cover = 16683 - HOLD_MARGIN_US - (work ? work : 12000);
+	if (!so_client_config()->input_hold || s_due_n < DUES)
+		return 0;
+	if (so_client_config()->test_lead_us)
+		lead = (s32)so_client_config()->test_lead_us - s_test_held;
+	if (cover > HOLD_MAX_US)
+		cover = HOLD_MAX_US;
+	if (cover < 0)
+		cover = 0;
+	if (dues_within(cover - 300) >= DUES * 3 / 4 || lead < 8500 || half - delay - lead + 16683 > -1500)
+		return 0;
+	if (x.last_frame > 120 && s_ahead_at != x.last_frame - 30) {
+		s_ahead_at = x.last_frame;
+		return 0;
+	}
+	s_ahead_at = 0;
+	so_log("rollback: inputs come too late to wait for each (%d us after their frames on average, this side %d us ahead, ping %d us): one frame held",
+		(int)s_due_us, (int)lead, (int)half * 2);
+	s_due_n = 0;	/* (measured again from here) */
+	if (so_client_config()->test_lead_us)
+		s_test_held += 16683;
+	return 1;
+}
+void so_exi_defer_failed(void)
+{
+	s_defer_until = 0;
+	s_hold.missed++;
+}
+
+/* The frame loop, each turn (os_alarm.c), before it looks at the queue: 1 when a read was put off and is now to be made */
+int so_exi_deferred_wait(void)
+{
+	u32 until = s_defer_until, since, began = melee_wii_us_since_retrace();
+	u64 from;
+	if (until == 0)
+		return 0;
+	from = so_time_us();
+	s_hold.tries++;
+	while (heads_unlocked() < s_defer_frame && so_np_status() == SO_NP_CONNECTED &&
+	       melee_wii_us_since_retrace() < until && so_time_us() - from < HOLD_MAX_US)
+		so_sleep_us(100);
+	since = (u32)(so_time_us() - from);
+	s_hold.us += since;
+	if (since > s_hold.longest)
+		s_hold.longest = since;
+	if (heads_unlocked() >= s_defer_frame)
+		s_hold.got++;
+	else {
+		s_hold.late++;
+		if (so_client_config()->test_late_us && s_hold.late <= 60)
+			so_log("TEST: late frame %d: until %u, began %u, waited %u, test's %u, work %u, ping %u, head %d", (int)s_defer_frame, (unsigned)until,
+			       (unsigned)began, (unsigned)since, (unsigned)(so_client_config()->test_late_us + (u32)s_test_frame * 7919u % 1000u),
+			       (unsigned)melee_wii_frame_work_us(0), (unsigned)so_np_max_ping_us(), (int)heads_unlocked());
+	}
+	s_defer_until = 0;
+	return 1;
+}
+void so_exi_loop_idle(int idle)
+{
+	void so_rollback_test_work(void) __attribute__((weak));
+	s_loop_idle = idle;
+	if (!idle && so_client_config()->test_work_us && so_rollback_active() && so_rollback_test_work)
+		so_rollback_test_work();
+}
+
 /* fused.c: Slippi Dolphin's rounding of the fused multiply-adds */
 int melee_wii_fused_patch_gct(unsigned char *gct, unsigned int len, unsigned int load_address) __attribute__((weak));
 void melee_wii_fused_report(void) __attribute__((weak));
@@ -820,6 +1112,21 @@ static void log_game(void)
 			so_log("VI miss detail limit: %u additional intervals", (unsigned)p[9] - logged);
 		so_log("VI: %u intervals, %u mHz, %u over 20ms, %u without submit, %u multi, longest empty run %u",
 			(unsigned)p[6], (unsigned)p[7], (unsigned)p[8], (unsigned)p[9], (unsigned)p[10], (unsigned)p[11]);
+	if (so_client_config()->test_work_us || so_client_config()->test_late_us) {
+		extern u16 melee_wii_work_hist[2][20];
+		int snprintf(char *, size_t, const char *, ...);
+		int h, b, n;
+		char t[160];
+		for (h = 0; h < 2; h++) {
+			for (n = b = 0; b < 20; b++)
+				n += snprintf(t + n, sizeof(t) - n, " %u", melee_wii_work_hist[h][b]);
+			so_log("TEST: frames by ms %s:%s", h ? "after the refresh" : "of work", t);
+		}
+		memset(melee_wii_work_hist, 0, sizeof(melee_wii_work_hist));
+	}
+	so_log("input hold %s: waited %u times inside a frame for the opponent's input (%u us on average, longest %u), it came %u times, not in time %u; not due in time %u; no time to wait %u times, too far away %u; a frame's work %u us, with a rollback %u",
+		so_client_config()->input_hold ? "on" : "off", (unsigned)s_hold.tries, (unsigned)(s_hold.tries ? s_hold.us / s_hold.tries : 0), (unsigned)s_hold.longest,
+		(unsigned)s_hold.got, (unsigned)s_hold.late, (unsigned)s_hold.undue, (unsigned)s_hold.full, (unsigned)s_hold.far, melee_wii_frame_work_us ? (unsigned)melee_wii_frame_work_us(0) : 0, melee_wii_frame_work_us ? (unsigned)melee_wii_frame_work_us(1) : 0);
 		so_log("frame waits: %u remote input, %u clock sync, %u pad queue",
 			(unsigned)s_input_waits, (unsigned)s_sync_waits, (unsigned)s_lag_skips);
 		if (p[6] > 120)
@@ -1184,6 +1491,8 @@ static void on_online_inputs(const u8 *p)
 		memset(s_sent_pads, 0, sizeof(s_sent_pads));
 		s_lag_skips = s_lag_run = 0;
 		s_input_waits = s_sync_waits = 0;
+		memset(&s_hold, 0, sizeof(s_hold));
+		s_defer_until = 0;
 		if (melee_wii_pacing_start)
 			melee_wii_pacing_start();
 		s_again_frame = 0;
@@ -1314,6 +1623,22 @@ static void on_online_inputs(const u8 *p)
 		x.dummies_sent = 1;
 	}
 
+	if (ready) {
+		int behind = 0;
+		for (i = 0; i < remotes; i++)
+			behind |= so_np_player_active(so_np_remote_player_idx(i)) && so_np_remote_head_frame(i) < frame;
+		if (melee_wii_inputs_taken)
+			melee_wii_inputs_taken(guess_was_wrong(frame), behind ? so_rollback_capture_us() : 0);
+		if (behind) {
+			s_hold.guess = frame;
+			if (so_client_config()->test_late_us && frame > 60) {
+				static u32 lines;
+				if (++lines % 8 == 0 && lines < 800)
+					so_log("TEST: guess %u frame %d: %u us after the refresh, head %d, test's %d again %d, last deferred %d, irq %d, waited %u", (unsigned)lines, (int)frame,
+						(unsigned)melee_wii_us_since_retrace(), (int)heads_unlocked(), (int)s_test_frame, s_test_again, (int)s_defer_frame, so_in_interrupt(), (unsigned)s_hold.tries);
+			}
+		}
+	}
 	if (!ready) {
 		/* Only resend what is not acked: the game polls this frame again. */
 		u64 now = so_time_us();
@@ -1393,9 +1718,10 @@ static void on_online_inputs(const u8 *p)
 				if (d > behind)
 					behind = d;
 			}
-			so_log("rollback: beat %d at %u ms: ping %u ms, opponents %d behind, %u loads", (int)frame,
+			so_log("rollback: beat %d at %u ms: ping %u ms, opponents %d behind, %u loads; input hold: %u waited, %u came, %u late, %u not due in time (%d +-%d us), %u no time, %u busy, %u two behind, %u deep, %u not put off", (int)frame,
 			       (unsigned)(so_time_us() / 1000), (unsigned)((so_np_max_ping_us() + 500) / 1000), (int)behind,
-			       (unsigned)so_rollback_loads());
+			       (unsigned)so_rollback_loads(), (unsigned)s_hold.tries, (unsigned)s_hold.got, (unsigned)s_hold.late, (unsigned)s_hold.undue, (int)s_due_us, (int)s_due_dev, (unsigned)s_hold.full,
+			       (unsigned)s_hold.busy, (unsigned)s_hold.two, (unsigned)s_hold.deep, (unsigned)s_hold.missed);
 		}
 		/* the ping, in the codeset's delay text, twice a second */
 		if (melee_wii_ping_text != NULL && frame % 30 == 0 && so_rollback_active()) {
@@ -2664,6 +2990,7 @@ void so_exi_write(const u8 *request, u32 dma_len)
 			so_ygws_friends_end(g.winner);
 		}
 		log_game();	/* the game is over */
+		so_np_log_arrivals();
 		so_suggest_log();
 		if (so_suggest_sending()) {
 			SoNpStats st;

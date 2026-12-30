@@ -203,7 +203,20 @@ u8 melee_wii_pad_queue_loop(void)
     if (so_exi_loop_turn != NULL) {
         so_exi_loop_turn(); /* (1.2.83) before the count: a retrace that waited fills the queue now */
     }
+    int so_exi_deferred_wait(void) __attribute__((weak));
+    void so_exi_loop_idle(int idle) __attribute__((weak));
+    if (so_exi_deferred_wait != NULL && so_exi_deferred_wait()) {
+        /* (1.2.88) a controller read put off (vi.c) until the opponent's input is here: made now, by Slippi's own request
+         * for one (ForceEngineOnRollback, right after this call) */
+        u32 odb = *(volatile u32*) ODB_POINTER;
+        if (odb >= 0x80000000u && odb < 0x94000000u) {
+            ((volatile u8*) odb)[ODB_SHOULD_FORCE_PAD_RENEW] = 1;
+        }
+    }
     u8 count = lb_80019894();
+    if (so_exi_loop_idle != NULL) {
+        so_exi_loop_idle(count == 0);
+    }
     void so_frame_loop_waits(void) __attribute__((weak));
     if (count == 0 && so_frame_loop_waits != NULL) {
         so_frame_loop_waits(); /* (1.2.86) a search's TLS handshake runs in the time left over */

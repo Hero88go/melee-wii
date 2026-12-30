@@ -112,6 +112,7 @@ void so_ack_timers_push(SoAckTimers *t, s32 frame, u64 sent_us);
 /* Returns the round trip for an ack of `frame`, or -1 when that frame's send
  * time is not known; older entries are discarded either way. */
 s64 so_ack_timers_ack(SoAckTimers *t, s32 frame, u64 now_us);
+s32 so_ack_timers_oldest(const SoAckTimers *t);	/* the oldest frame not acked yet, -1 none */
 
 /* ---- time sync ----------------------------------------------------------- */
 

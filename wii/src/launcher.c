@@ -229,9 +229,10 @@ void melee_wii_launch(void)
         }
         {
             /* (pad.c: 20XX's own widescreen for the Screen setting) */
-            extern int melee_wii_mod_wide;
+            extern int melee_wii_mod_wide, melee_wii_picture_wide;
             melee_wii_mod_wide = s.screen == SO_WII_SCREEN_WIDE ||
                                  (s.screen == LAUNCH_SCREEN_AUTO && CONF_GetAspectRatio() == CONF_ASPECT_16_9);
+            melee_wii_picture_wide = melee_wii_mod_wide || s.screen == SO_WII_SCREEN_WIDE_SHUTTERS;
         }
         if (s.cheats) {
             load_cheats();
@@ -264,6 +265,13 @@ void melee_wii_launch(void)
     so.screen = s.screen != LAUNCH_SCREEN_AUTO           ? s.screen
                 : CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? SO_WII_SCREEN_WIDE
                                                             : SO_WII_SCREEN_OFF;
+    {
+        extern int melee_wii_picture_wide;
+        melee_wii_picture_wide = so.screen != SO_WII_SCREEN_OFF;
+        WL_LOG_I("launcher", "screen: %s (setting %d, Wii Settings %s)",
+                 so.screen == SO_WII_SCREEN_WIDE ? "widescreen" : so.screen == SO_WII_SCREEN_OFF ? "original 73:60" : "16:9, 4:3 inside",
+                 s.screen, CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? "16:9" : "4:3");
+    }
     so.safety = s.safety;
     so.replays = s.replays && (so.online || s.offline_record);
     so.console = s.console && (so.online || s.offline_record);

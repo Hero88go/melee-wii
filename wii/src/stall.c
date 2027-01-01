@@ -254,6 +254,17 @@ void melee_wii_stall_tick(void* user)
     if (seconds < STALL_SECONDS) {
         return;
     }
+    {
+        int melee_wii_dvd_moving(void);
+        static u32 s_slow_said = ~0u;
+        if (seconds < 30 && melee_wii_dvd_moving()) {
+            if (s_slow_said != s_frames) {
+                s_slow_said = s_frames;
+                WL_LOG_I("melee", "load: no new frame for %u s, the drive is still reading (slow, not a freeze)", (unsigned) seconds);
+            }
+            return;
+        }
+    }
     s_reported = s_frames;
     kind = s_kind;
     WL_LOG_W("melee", "stall: no new frame for %u s (%u frames shown so far)", (unsigned) seconds,

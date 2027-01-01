@@ -5,10 +5,11 @@
  * downloads the zip over TLS (so_https.c), checks the SHA-256 and each
  * file's CRC-32, and writes the files where the zip puts them, as the
  * README's install step does by hand: only apps/melee-unlocked/ and the zip's two
- * files beside it. boot.dol goes last, written beside and then renamed.
+ * files beside it. boot.dol is written beside the old one first (the most room it needs) and takes its place last.
  */
 #include "update.h"
 
+#include <errno.h>
 #include <gccore.h>
 #include <malloc.h>
 #include <network.h>
@@ -16,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -399,18 +401,75 @@ static void make_dirs(const char* path)
     }
 }
 
+const char* melee_wii_drive_name(void); /* main.c: "SD card" or "USB drive" */
+static int s_write_errno; /* the last write_file's, when it failed */
+
+/* The drive's free bytes; a drive that can't say: plenty */
+static u64 drive_left(void)
+{
+    struct statvfs v;
+    return statvfs(SD_ROOT, &v) == 0 ? (u64) v.f_bfree * v.f_bsize : ~(u64) 0;
+}
+
 static int write_file(const char* path, const u8* data, u32 len)
 {
     FILE* f;
     int ok;
     make_dirs(path);
+    errno = s_write_errno = 0;
     f = fopen(path, "wb");
     if (f == NULL) {
+        s_write_errno = errno;
         return -1;
     }
     ok = fwrite(data, 1, len, f) == len;
-    ok = fclose(f) == 0 && ok;
+    if (!ok) {
+        s_write_errno = errno;
+    }
+    if (fclose(f) != 0) {
+        ok = 0;
+        if (s_write_errno == 0) {
+            s_write_errno = errno;
+        }
+    }
+    if (!ok && drive_left() < 256 * 1024) {
+        s_write_errno = ENOSPC; /* (libfat writes what fits and may say no error at all) */
+    }
     return ok ? 0 : -1;
+}
+
+/* Why a file could not be written, for the player */
+static void write_error(char* error, int error_size, const char* name)
+{
+    so_log("update: could not write %s (error %d)", name, s_write_errno);
+    if (s_write_errno == ENOSPC) {
+        snprintf(error, error_size, "The %s is full. Free 10 MB, then update again.", melee_wii_drive_name());
+    } else {
+        snprintf(error, error_size, "Could not write %.60s (error %d)", name, s_write_errno);
+    }
+}
+
+/* The new program in the old one's place. The old one is only set aside until then, and comes back when the new one
+ * can't take its place: this folder always has a boot.dol the Homebrew Channel can start. */
+static int swap_in(const char* tmp, const char* path)
+{
+    char old[264];
+    int had;
+    snprintf(old, sizeof(old), "%s.old", path);
+    unlink(old);
+    had = rename(path, old) == 0;
+    errno = 0;
+    if (rename(tmp, path) == 0) {
+        if (had) {
+            unlink(old);
+        }
+        return 0;
+    }
+    s_write_errno = errno;
+    if (had) {
+        rename(old, path);
+    }
+    return -1;
 }
 
 /* One entry's bytes (malloc'd), checked against its CRC-32 */
@@ -468,7 +527,7 @@ int update_install(void (*progress)(const char* what, int done, int total), char
     u8 *zip = NULL, digest[32];
     u32 zip_len = 0, eocd = 0, count, dir, at;
     int written = 0, total, boots = 0;
-    char path[256];
+    char path[256], tmp[256];
     if (s_state != UPDATE_AVAILABLE) {
         snprintf(error, error_size, "No update to install");
         return -1;
@@ -505,6 +564,7 @@ int update_install(void (*progress)(const char* what, int done, int total), char
     count = le16(zip + eocd + 10);
     dir = le32(zip + eocd + 16);
     total = (int) count;
+    snprintf(tmp, sizeof(tmp), "%sapps/melee-unlocked/boot.dol.new", SD_ROOT);
     /* everything first into memory and checked, then written: a bad zip
      * changes nothing */
     for (int pass = 0; pass < 3; pass++) {
@@ -549,8 +609,8 @@ int update_install(void (*progress)(const char* what, int done, int total), char
                 }
                 is_dol = strcmp(name, "apps/melee-unlocked/boot.dol") == 0;
                 if (pass == 0 && is_dol) boots++;
-                /* pass 0: check all; 1: write all but boot.dol; 2: boot.dol */
-                if ((pass == 1 && is_dol) || (pass == 2 && !is_dol)) {
+                /* pass 0: check all; 1: boot.dol, beside the old one; 2: the others */
+                if ((pass == 1 && !is_dol) || (pass == 2 && is_dol)) {
                     continue;
                 }
                 data = extract(zip, zip_len, central, &len);
@@ -564,21 +624,20 @@ int update_install(void (*progress)(const char* what, int done, int total), char
                     continue;
                 }
                 if (is_dol) {
-                    char tmp[256];
-                    snprintf(path, sizeof(path), "%s%s", SD_ROOT, name);
-                    snprintf(tmp, sizeof(tmp), "%s%s.new", SD_ROOT, name);
-                    if (write_file(tmp, data, len) < 0 || (unlink(path), rename(tmp, path)) != 0) {
+                    if (write_file(tmp, data, len) < 0) {
+                        write_error(error, error_size, "boot.dol");
+                        unlink(tmp); /* (what was written of it took the card's last free space) */
                         free(data);
                         free(zip);
-                        snprintf(error, error_size, "Could not write boot.dol");
                         return -1;
                     }
                 } else {
                     snprintf(path, sizeof(path), "%s%s", SD_ROOT, name);
                     if (write_file(path, data, len) < 0) {
+                        write_error(error, error_size, name);
+                        unlink(tmp);
                         free(data);
                         free(zip);
-                        snprintf(error, error_size, "Could not write %.60s", name);
                         return -1;
                     }
                 }
@@ -589,6 +648,12 @@ int update_install(void (*progress)(const char* what, int done, int total), char
         }
     }
     free(zip);
+    snprintf(path, sizeof(path), "%sapps/melee-unlocked/boot.dol", SD_ROOT);
+    if (swap_in(tmp, path) < 0) {
+        write_error(error, error_size, "boot.dol");
+        unlink(tmp);
+        return -1;
+    }
     return 0;
 }
 

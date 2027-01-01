@@ -7,6 +7,8 @@
 
 void gfx_init(void);
 void gfx_shutdown(void);
+void gfx_starting(void);     /* before the drives are opened: says that it is starting */
+void gfx_starting_end(void); /* black, when that picture is still up */
 int gfx_width(void);
 int gfx_height(void);
 

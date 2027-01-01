@@ -464,6 +464,7 @@ int melee_wii_image_load_dol(const u8* dol, u32 size)
         }
         copy_section(addr, dol + off, len);
     }
+    trk_flush_make(); /* (the DOL brought TRK's own back, longer than the room kept for the jump) */
     image_patch();
     orig_ctors(); /* (the data they set up is the DOL's now) */
     return 0;
@@ -1022,6 +1023,9 @@ void melee_wii_guard_check(void)
     }
 }
 
+void gfx_starting(void); /* launcher/gfx.c */
+void gfx_starting_end(void);
+
 int main(int argc, char** argv)
 {
     melee_wii_guard_fill();
@@ -1041,6 +1045,7 @@ int main(int argc, char** argv)
     wl_platform_system_init();
     wl_platform_set_exit_hook(before_exit);
     melee_wii_aram_reserve(); /* (ar.c: the game's 16 MiB of ARAM, before anything else takes MEM2) */
+    gfx_starting();
     wl_platform_fs_mount(WL_DEVICE_SD);
     pick_app_dir(argc, argv);
     use_slippi_dir();
@@ -1089,6 +1094,7 @@ int main(int argc, char** argv)
     orig_ctors();
     melee_wii_fpscr();
     melee_wii_launch(); /* (it may load a mod's DOL in the game's place) */
+    gfx_starting_end(); /* (the screen was skipped: its memory is the game's from here) */
     WL_LOG_I("melee", "starting the game");
     melee_wii_log_point();
 #endif

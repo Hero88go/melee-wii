@@ -744,6 +744,12 @@ int melee_wii_dvd_busy(void)
     return s_reads_queued != s_reads_done || (s_last_done && OSGetTime() - s_last_done < OSMillisecondsToTicks(200));
 }
 
+/* (stall.c) reads are under way and one ended within the last 5 s: a slow drive, not a freeze */
+int melee_wii_dvd_moving(void)
+{
+    return s_last_done != 0 && OSGetTime() - s_last_done < OSSecondsToTicks(5);
+}
+
 void melee_wii_dvd_report(void)
 {
     BOOL enabled = OSDisableInterrupts();

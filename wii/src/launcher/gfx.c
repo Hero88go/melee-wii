@@ -5,6 +5,7 @@
  * which the game's arena takes over (and clears) once the launcher is done. */
 
 #include "gfx.h"
+#include "font.h"
 
 #include <gccore.h>
 #include <malloc.h>
@@ -18,6 +19,7 @@ static u32* s_xfb[2];
 static int s_which;
 static u32* s_canvas;
 static int s_width = 640;
+static int s_starting;
 
 /* wii/src/os.c: the top of the memory the game's arena will have */
 void* melee_wii_arena_scratch(unsigned int size);
@@ -37,6 +39,7 @@ void gfx_init(void)
     s_mode = &mode;
     VIDEO_Configure(s_mode);
     { void wl_platform_note_video_ready(void); wl_platform_note_video_ready(); }
+    s_starting = 0;
     size = VIDEO_GetFrameBufferSize(s_mode);
     s_xfb[0] = melee_wii_arena_scratch(size * 2);
     s_xfb[1] = (u32*) ((u8*) s_xfb[0] + ((size + 31) & ~31u));
@@ -50,6 +53,28 @@ void gfx_init(void)
     VIDEO_Flush();
     VIDEO_WaitVSync();
     if (s_mode->viTVMode & VI_NON_INTERLACE) {
+        VIDEO_WaitVSync();
+    }
+}
+
+void gfx_starting(void)
+{
+    gfx_init();
+    gfx_clear(0x0F1220);
+    gfx_text_centered(&font_title, s_width / 2, 196, 0xE8EAF3, "Starting Melee Unlocked...");
+    gfx_text_centered(&font_small, s_width / 2, 246, 0x9AA3C7, "Still here after a minute? Turn off the Wii and try another SD card or USB drive.");
+    gfx_present();
+    free(s_canvas);
+    s_canvas = NULL;
+    s_starting = 1;
+}
+
+void gfx_starting_end(void)
+{
+    if (s_starting) {
+        s_starting = 0;
+        VIDEO_SetBlack(true);
+        VIDEO_Flush();
         VIDEO_WaitVSync();
     }
 }
